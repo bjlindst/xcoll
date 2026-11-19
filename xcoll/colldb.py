@@ -22,7 +22,7 @@ def _initialise_None(dct):
     fields.update({'overwritten_keys': [], 'side': 'both', 'material': None, 'stage': None, 'assembly': None})
     fields.update({'length': 0, 'collimator_type': None, 'active': True, 'crystal': None, 'tilt': 0})
     fields.update({'bending_radius': None, 'bending_angle': None, 'width': 0, 'height': 0, 'miscut': 0})
-    fields.update({'s_center': None, 'tip_material': None, 'tip_thickness': 0})  # TODO: add s_start and s_end and make them sync etc
+    fields.update({'s_center': None, 'tip_material': None, 'tip_thickness': 0, 'tip_length': 0, 'taper_angle': 0, 'jaw_depth': 0, 'taper_depth': 0, 'jaw_width': 0})  # TODO: add s_start and s_end and make them sync etc
     for f, val in fields.items():
         if f not in dct.keys():
             dct[f] = val
@@ -439,7 +439,7 @@ class CollimatorDatabase:
             names = self.get_collimators_from_family(families)
         elif families is not None:
             names.append(self.get_collimators_from_family(families))
-        return list(set(names)) # Remove duplicates
+        return list(dict.fromkeys(names)) # Remove duplicates, preserving order
 
     def _check_installed(self, line, name, collimator_class):
         if name in line.element_names:
@@ -449,17 +449,14 @@ class CollimatorDatabase:
                 raise ValueError(f"Trying to install {name} as {collimator_class.__name__}, "
                                + f"but it is already installed as {line[name].__class__.__name__}!\n"
                                + f"Please reconstruct the line.")
-            # TODO: only allow Marker elements, no Drifts!!
-            #       How to do this with importing a line for MAD-X or SixTrack...?
-            #       Maybe we want a DriftCollimator type in Xtrack as a general placeholder
-            elif not isinstance(line[name], (xt.Marker, xt.Drift)):
+            elif not (isinstance(line[name], (xt.Marker, xt.Drift, xt.DriftExact, xt.Device))):
                 raise ValueError(f"Trying to install {name} as {collimator_class.__name__}, "
-                               + f"but the line element to replace is not an xtrack.Marker "
-                               + f"(or xtrack.Drift)!\nPlease check the name, or correct the "
+                               + f"but the line element to replace is not an xtrack.Marker, "
+                               + f"xtrack.Drift or xtrack.Device!\nPlease check the name, or correct the "
                                + f"element.")
         else:
             if getattr(self, 's_center')[name] is None:
-                raise ValueError(f"Collimator {name} not found in line as Marker, nor  `s_center` "
+                raise ValueError(f"Collimator {name} not found in line, nor `s_center` "
                                + f"defined, cannot install in line at correct position!")
 
     def _create_collimator(self, cls, line, name, **kwargs):
@@ -471,7 +468,7 @@ class CollimatorDatabase:
         prop_dict['name'] = name
         prop_dict.update(kwargs)
         el = cls(**prop_dict)
-        el.emittance = [self.nemitt_x, self.nemitt_y]
+        el.set_reference_emittance(nemitt_x=self.nemitt_x, nemitt_y=self.nemitt_y)
         if 'family' in self[name] and self[name]['family'] \
         and self[name]['family'].lower() != 'unknown':
             if self[name]['family'] == name:
@@ -500,10 +497,10 @@ class CollimatorDatabase:
                 at.append(s_center - 0.5*getattr(self, 'length')[name])
             elements.append(self._elements[name])
         line.xcoll.collimators.install(names, elements, at=at, apertures=apertures,
-                                 need_apertures=need_apertures, s_tol=s_tol)
+                                       need_apertures=need_apertures, s_tol=s_tol)
 
     def install_everest_collimators(self, line, *, names=None, families=None, apertures=None,
-                                need_apertures=True, s_tol=1e-6, verbose=False):
+                                    need_apertures=True, s_tol=1e-6, verbose=False):
         names = self._get_names_from_line(line, names, families)
         for name in names:
             mat = self[name]['material']
@@ -526,7 +523,7 @@ class CollimatorDatabase:
                 at.append(s_center - 0.5*getattr(self, 'length')[name])
             elements.append(self._elements[name])
         line.xcoll.collimators.install(names, elements, at=at, apertures=apertures,
-                                 need_apertures=need_apertures, s_tol=s_tol)
+                                       need_apertures=need_apertures, s_tol=s_tol)
 
     def install_fluka_collimators(self, line, *, names=None, families=None, apertures=None,
                                   need_apertures=True, s_tol=1e-6, verbose=False):
@@ -574,7 +571,8 @@ class CollimatorDatabase:
                 at.append(None)
             else:
                 at.append(s_center - 0.5*getattr(self, 'length')[name])
-        line.xcoll.collimators.install(names, elements, need_apertures=need_apertures)
+        line.xcoll.collimators.install(names, elements, at=at, apertures=apertures,
+                                       need_apertures=need_apertures, s_tol=s_tol)
 
     def install_geant4_collimators(self, line, *, names=None, families=None, apertures=None,
                                    need_apertures=True, s_tol=1e-6, verbose=False):
@@ -591,12 +589,20 @@ class CollimatorDatabase:
                             + f"Changed into 'CFC' for backward compatibility.", FutureWarning)
             tip_material = self[name]['tip_material']
             tip_thickness = self[name]['tip_thickness']
+            tip_length = self[name]['tip_length']
+            taper_angle = self[name]['taper_angle']
+            jaw_depth = self[name]['jaw_depth']
+            taper_depth = self[name]['taper_depth']
+            jaw_width = self[name]['jaw_width']
             if ('bending_radius' in self[name] and self[name]['bending_radius']) \
             or ('bending_angle' in self[name] and self[name]['bending_angle']):
                 raise ValueError("Geant4Crystal not yet supported!")
             elif tip_material is not None and tip_thickness > 0:
                 self._create_collimator(Geant4CollimatorTip, line, name, material=mat,
                                         tip_material=tip_material, tip_thickness=tip_thickness,
+                                        tip_length=tip_length, taper_angle_rad=taper_angle,
+                                        jaw_depth=jaw_depth,
+                                        taper_depth=taper_depth, jaw_width=jaw_width,
                                         verbose=verbose)
             else:
                 self._create_collimator(Geant4Collimator, line, name, material=mat, verbose=verbose)
@@ -610,7 +616,7 @@ class CollimatorDatabase:
                 at.append(s_center - 0.5*getattr(self, 'length')[name])
             elements.append(self._elements[name])
         line.xcoll.collimators.install(names, elements, at=at, apertures=apertures,
-                                 need_apertures=need_apertures, s_tol=s_tol)
+                                       need_apertures=need_apertures, s_tol=s_tol)
 
     def install_bdsim_collimators(self, line, *, names=None, families=None, apertures=None,
                                   need_apertures=True, s_tol=1e-6, verbose=False):

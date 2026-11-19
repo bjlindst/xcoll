@@ -305,10 +305,15 @@ geant4_user_fields_read_only = base_coll_user_fields_read_only
 
 # Geant4CollimatorTip
 geant4_tip_fields = {**geant4_fields,
-    'tip_thickness':         0.05
+    'tip_thickness':         0.05,
+    '_tip_length':           0.3,
+    'jaw_depth':             0.125,
+    'taper_depth':           0.037,
+    'jaw_width':             0.012
 }
 geant4_tip_dict_fields =  [*geant4_dict_fields,
-    {'field': 'tip_material', 'val': xc.materials.Manganese, 'expected': {'_tip_material': xc.materials.Manganese}}
+    {'field': 'tip_material', 'val': xc.materials.Manganese, 'expected': {'_tip_material': xc.materials.Manganese}},
+    {'field': 'tip_length', 'val': 0.4, 'expected': {'_tip_length': 0.4}}
 ]
 geant4_tip_user_fields = geant4_user_fields
 geant4_tip_user_fields_read_only = geant4_user_fields_read_only
@@ -344,10 +349,10 @@ def test_black_crystal(test_context):
 )
 def test_everest_block(test_context):
     # Test instantiation
-    elem = xc.EverestBlock(length=1.3, material=xc.materials.CarbonFibreCarbon, _context=test_context)
+    elem = xc.EverestBlock(length=1.3, material=xc.materials.CarbonFibreComposite, _context=test_context)
     assert np.isclose(elem.length, 1.3)
     assert elem._tracking == True
-    assert deep_equal(elem.material.to_dict(), xc.materials.CarbonFibreCarbon.to_dict())
+    assert deep_equal(elem.material.to_dict(), xc.materials.CarbonFibreComposite.to_dict())
     assert np.isclose(elem.rutherford_rng.lower_val, 0.0009982)
     assert np.isclose(elem.rutherford_rng.upper_val, 0.02)
     assert np.isclose(elem.rutherford_rng.A, 0.0012280392539122623)
@@ -367,7 +372,7 @@ def test_everest_block(test_context):
 )
 def test_everest(test_context):
     # Test instantiation
-    elem = xc.EverestCollimator(length=1, material=xc.materials.CarbonFibreCarbon, _context=test_context)
+    elem = xc.EverestCollimator(length=1, material=xc.materials.CarbonFibreComposite, _context=test_context)
     _check_all_elements(elem, everest_fields, everest_dict_fields, everest_user_fields, \
                         everest_user_fields_read_only)
 
@@ -393,7 +398,7 @@ def test_fluka():
 @pytest.mark.fluka
 def test_fluka_generic():
     # Test instantiation
-    elem = xc.FlukaCollimator(length=1, material=xc.materials.CarbonFibreCarbon)
+    elem = xc.FlukaCollimator(length=1, material=xc.materials.CarbonFibreComposite)
     _check_all_elements(elem, fluka_fields, fluka_generic_dict_fields,
                         fluka_generic_user_fields, fluka_generic_user_fields_read_only)
 
@@ -408,7 +413,7 @@ def test_fluka_generic():
 @pytest.mark.geant4
 def test_geant4_generic():
     # Test instantiation
-    elem = xc.Geant4Collimator(length=1, material=xc.materials.CarbonFibreCarbon)
+    elem = xc.Geant4Collimator(length=1, material=xc.materials.CarbonFibreComposite)
     _check_all_elements(elem, geant4_fields, geant4_dict_fields,
                         geant4_user_fields, geant4_user_fields_read_only)
 
@@ -416,10 +421,108 @@ def test_geant4_generic():
 @pytest.mark.geant4
 def test_geant4_tip():
     # Test instantiation
-    elem = xc.Geant4CollimatorTip(length=1, material=xc.materials.CarbonFibreCarbon,
+    elem = xc.Geant4CollimatorTip(length=1, material=xc.materials.CarbonFibreComposite,
                                   tip_thickness=0.02, tip_material=xc.materials.Boron)
     _check_all_elements(elem, geant4_tip_fields, geant4_tip_dict_fields,
                         geant4_tip_user_fields, geant4_tip_user_fields_read_only)
+
+
+@pytest.mark.geant4
+def test_geant4_tip_taper_angle():
+    def tip(**kwargs):
+        return xc.Geant4CollimatorTip(material=xc.materials.CarbonFibreComposite,
+                                      tip_thickness=0.02, tip_material=xc.materials.Boron,
+                                      **kwargs)
+
+    # Default: no taper, the tip is as long as the element
+    elem = tip(length=1)
+    assert elem.taper_angle == 0
+    assert elem.tip_length == 1
+    assert elem._tip_length == 0
+    assert tip(length=1, tip_length=1)._tip_length == 0
+
+    # SuperKEKB-type jaw: the length is the full length of the jaw, and two of length,
+    # tip_length and the taper angle give the third: 10 mm + 2*37 mm/tan(12 deg) = 358 mm
+    full = 0.010 + 2*0.037/np.tan(np.deg2rad(12))
+    depths = dict(jaw_depth=0.125, taper_depth=0.037)
+    elem = tip(tip_length=0.010, taper_angle_deg=12, **depths)
+    assert np.isclose(elem.length, full)
+    assert np.isclose(elem.tip_length, 0.010)
+    assert np.isclose(elem.taper_angle, np.deg2rad(12))
+    elem = tip(length=full, tip_length=0.010, **depths)
+    assert np.isclose(elem.taper_angle, np.deg2rad(12))
+    elem = tip(length=full, taper_angle_rad=np.deg2rad(12), **depths)
+    assert np.isclose(elem.tip_length, 0.010)
+    elem = tip(length=full, taper_angle=np.deg2rad(12), **depths)
+    assert np.isclose(elem.tip_length, 0.010)
+    assert np.isclose(tip(length=full, tip_length=0.010, taper_angle_deg=12, **depths).tip_length, 0.010)
+
+    # Without taper_depth the whole jaw_depth is tapered
+    elem = tip(tip_length=0.010, taper_angle_deg=12, jaw_depth=0.037)
+    assert np.isclose(elem.length, full)
+
+    # Setting the angle keeps the length, the footprint of the element in the line
+    elem = tip(length=full, tip_length=0.010, **depths)
+    elem.taper_angle = np.deg2rad(20)
+    assert np.isclose(elem.length, full)
+    assert np.isclose(elem.tip_length, full - 2*0.037/np.tan(np.deg2rad(20)))
+    elem.taper_angle = 0
+    assert elem.tip_length == elem.length
+
+    # The geometry survives a round trip through to_dict
+    elem2 = xc.Geant4CollimatorTip.from_dict(tip(tip_length=0.010, taper_angle_deg=12, **depths).to_dict())
+    assert np.isclose(elem2.length, full)
+    assert np.isclose(elem2.taper_angle, np.deg2rad(12))
+
+    # Invalid combinations
+    for kwargs in [
+        dict(length=1, taper_angle_deg=12, taper_angle_rad=0.15),       # two angles
+        dict(tip_length=0.010, taper_angle_deg=12),                     # no depth
+        dict(tip_length=0.010, **depths),                               # no length nor angle
+        dict(length=0.010, taper_angle_deg=12, **depths),               # too short for the taper
+        dict(length=0.358, tip_length=0.010, taper_angle_deg=12, **depths),  # inconsistent
+        dict(length=0.010, tip_length=0.020),                           # tip longer than the jaw
+        dict(length=1, taper_angle_deg=95, **depths),                   # angle out of range
+    ]:
+        with pytest.raises(ValueError):
+            tip(**kwargs)
+
+
+@pytest.mark.geant4
+def test_geant4_tip_jaw_depth():
+    from xcoll.scattering_routines.geant4.engine import Geant4Engine
+    width = Geant4Engine._tip_horizontal_width
+
+    def tip(**kwargs):
+        return xc.Geant4CollimatorTip(material=xc.materials.Copper, tip_material=xc.materials.Tungsten,
+                                      tip_thickness=0.005, **kwargs)
+
+    # Default: BDSIM keeps its 2 m wide box
+    assert tip(length=0.01).jaw_depth == 0
+    assert width(tip(length=0.01), 0.008, -0.008, 0, 0, 0) == 0
+
+    # SuperKEKB-type jaw: horizontalWidth such that each jaw is jaw_depth deep (one-sided too)
+    elem = tip(tip_length=0.01, jaw_depth=0.125, taper_depth=0.037, taper_angle_deg=12)
+    assert np.isclose(width(elem, 0.008, -0.008, 0, 0, 0), 2*(0.008 + 0.125))
+    assert np.isclose(width(elem, 0.008, -0.1, 1, 0, 0), 2*(0.008 + 0.125))
+    assert np.isclose(width(elem, 0.1, -0.006, 2, 0, 0), 2*(0.006 + 0.125))
+    assert width(tip(tip_length=0.01, taper_depth=0.037, taper_angle_deg=12), 0.008, -0.008, 0, 0, 0) == 0
+
+    # Invalid geometries are caught before reaching BDSIM
+    for elem, args in [
+        (tip(length=0.3, tip_length=0.01), (0.008, -0.008, 0, 0, 0)),         # taper over the 2 m box
+        (tip(length=0.3, tip_length=0.01, jaw_depth=0.125, taper_depth=-0.01),
+         (0.008, -0.008, 0, 0, 0)),                                            # negative taper_depth
+        (tip(length=0.3, tip_length=0.01, jaw_depth=0.037, taper_depth=0.1),
+         (0.008, -0.008, 0, 0, 0)),                                            # taper_depth beyond jaw_depth
+        (tip(length=0.3, tip_length=0.01, taper_depth=1.5), (0.008, -0.008, 0, 0, 0)),  # beyond the 2 m box
+        (tip(length=0.01, jaw_depth=0.125, jaw_width=-0.012), (0.008, -0.008, 0, 0, 0)),  # negative width
+        (tip(length=0.01, jaw_depth=0.004), (0.008, -0.008, 0, 0, 0)),         # jaw thinner than its tip
+        (tip(length=0.3, tip_length=0.01, jaw_depth=0.037), (0.008, -0.008, 0, 1e-3, 0)),  # with tilt
+        (tip(length=0.01, jaw_depth=0.037), (-0.001, -0.008, 1, 0, 0)),        # jaw across the axis
+    ]:
+        with pytest.raises(ValueError):
+            width(elem, *args)
 
 
 def _assert_all_close(expected, setval):
@@ -446,10 +549,26 @@ def _check_all_elements(elem, fields, dict_fields, user_fields, user_fields_read
     elem.jaw = 1
     elem.gap = None
 
+    # Exercise deprecated properties explicitly until they are removed.
+    deprecated = {'emittance', 'nemitt_x', 'nemitt_y', 'gemitt_x', 'gemitt_y'}
+
+    def read(field):
+        if field in deprecated:
+            with pytest.warns(FutureWarning, match=field):
+                return getattr(elem, field)
+        return getattr(elem, field)
+
+    def write(field, val):
+        if field in deprecated:
+            with pytest.warns(FutureWarning, match=field):
+                setattr(elem, field, val)
+        else:
+            setattr(elem, field, val)
+
     # Test reading fields
     for field in list(fields.keys()) + [vv['field'] for vv in dict_fields] \
                + [vv['field'] for vv in user_fields] + user_fields_read_only:
-        print(f"Reading field {field}: {getattr(elem, field)}")
+        print(f"Reading field {field}: {read(field)}")
 
     # Test writing xofields
     for field, val in fields.items():
@@ -462,9 +581,9 @@ def _check_all_elements(elem, fields, dict_fields, user_fields, user_fields_read
     for data in [*dict_fields, *user_fields]:
         field = data['field']
         val = data['val']
-        setattr(elem, field, val)
+        write(field, val)
         for basefield, expected in data['expected'].items():
-            setval = getattr(elem, basefield)
+            setval = read(basefield)
             print(f"Writing field {field} with {val}:  {basefield} expected {expected}, got {setval}")
             _assert_all_close(expected, setval)
 

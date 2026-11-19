@@ -48,7 +48,7 @@ def test_lossmap(engine, beam, plane, npart, interpolation, ignore_crystals, ide
 
     if engine == "fluka":
         num_turns = 2
-        capacity = 5*npart
+        capacity = None  # Let generate_pencil decide capacity
         if xc.fluka.engine.is_running():
             xc.fluka.engine.stop(clean=True)
     elif engine == "geant4":
@@ -93,12 +93,12 @@ def test_lossmap(engine, beam, plane, npart, interpolation, ignore_crystals, ide
         line.xcoll.scattering.identify_primary_losses()
 
     if engine == "fluka":
-        xc.fluka.engine.start(line=line, capacity=capacity, verbose=True)
+        xc.fluka.engine.start(line=line, verbose=True)
     elif engine == "geant4":
         xc.geant4.engine.start(line=line, verbose=True)
 
     tcp  = f"tcp.{'c' if plane=='H' else 'd'}6{'l' if beam==1 else 'r'}7.b{beam}"
-    part = line[tcp].generate_pencil(npart, _capacity=capacity)
+    part = line.xcoll.collimators.generate_pencil(tcp, npart, _capacity=capacity)
     if engine == "fluka":
         # Make sure all primaries hit the collimator (not trivial because of assembly)
         if plane == 'H':

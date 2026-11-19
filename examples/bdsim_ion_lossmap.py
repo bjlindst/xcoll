@@ -24,7 +24,7 @@ import xcoll as xc
 beam          = 1
 plane         = 'H'
 num_turns     = 20
-num_particles = 10_000
+num_particles = 30_000
 
 path_in = Path('.')
 #path_in = Path(__file__).parent

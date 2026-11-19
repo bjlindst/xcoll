@@ -28,13 +28,6 @@ def track_pre(coll, particles):
                        + f"(id: {id(xc.fluka.engine)})")
 
     npart = particles._num_active_particles
-    if 1.4*npart > xc.fluka.engine.capacity:
-        raise ValueError(f"Tracking {npart} particles but only {xc.fluka.engine.capacity} allocated in "
-                       + f"FlukaEngine!\nRemember to leave room for secondaries...")
-    if xc.fluka.engine.relative_capacity == 2 and xc.fluka.engine.particle_ref.pdg_id[0] != 2212:
-        xc.fluka.engine._print("Warning: relative_capacity is set to 2. This is "
-                             + "probably not enough for anything except protons.")
-
     xc.fluka.engine.init_tracking(npart+particles._num_lost_particles)
 
     if particles.particle_id.max() > xc.fluka.engine.max_particle_id:
@@ -100,13 +93,15 @@ def track_core(coll, part):
     precision  = p0c * 1.e-12  # To avoid numerical issues like negative energy. Ideally this should be 2.22e-15
 
     # Decide how much extra capacity to send to FLUKA
-    min_capacity = 50
-    available_capacity = xc.fluka.engine.capacity - max_id - 1
-    if available_capacity < min_capacity:
-        raise ValueError("Not enough capacity in particles to accomodate secondaries.")
-    available_capacity = min(int(np.ceil((xc.fluka.engine.relative_capacity - 1)*npart)),
-                         available_capacity)
-    available_capacity = max(available_capacity, min_capacity) # Some minimum value to be safe
+    min_capacity = xc.fluka.engine.minimum_free_length_fortran_array
+    relative_capacity = xc.fluka.engine.relative_length_fortran_array
+    if relative_capacity is None:
+        if xc.fluka.engine.particle_ref.pdg_id[0] == 2212:
+            relative_capacity = 2
+        else:
+            relative_capacity = 5
+    available_capacity = int(np.ceil((relative_capacity - 1)*npart))
+    available_capacity = max(available_capacity, min_capacity)
 
     # Prepare arrays for FORTRAN
     data = {}
@@ -146,7 +141,7 @@ def track_core(coll, part):
     start    = part.start_tracking_at_element  # TODO: is this needed?
 
     # send to fluka
-    track_fluka(turn=turn_in+1,     # Turn indexing start from 1 with FLUKA IO (start from 0 with xpart)
+    ret_code = track_fluka(turn=turn_in+1,     # Turn indexing start from 1 with FLUKA IO (start from 0 with xpart)
                 fluka_id=coll.fluka_id,
                 length=coll.length + coll.length_front + coll.length_back,
                 alive_part=npart,
@@ -169,6 +164,9 @@ def track_core(coll, part):
                 spin_y_part=data['spin_y'],
                 spin_z_part=data['spin_z']
     )
+    if ret_code < 0:
+        raise RuntimeError(f'FLUKA tracking (running in {xc.fluka.engine.cwd}) '
+                           f'failed with error code: {ret_code}. Aborting tracking')
 
     # Careful with all the masking!
     # Double-mask assignment does not work, e.g. part.state[mask1][mask2] = 1 will do nothing...
@@ -233,7 +231,7 @@ def track_core(coll, part):
     # ================
     q_new = data['q'][:npart]
     pdg_id = data['pdg_id'][:npart]
-    mask_new &= xc.fluka.engine._mask_particle_return_types(pdg_id, q_new)
+    mask_new &= xc.fluka.engine._physics_settings.mask_particle_return_types(pdg_id, q_new)
 
     if np.any(mask_new):
         # Check that there is enough room in the particles object
@@ -321,7 +319,7 @@ def track_core(coll, part):
         # from the accumulated ionisation loss (as it is accounted for by the child)
         mask_parent_survived = (part.state==1) & (E_children > 0)
         if np.any(mask_parent_survived):
-            if np.any(E_diff[mask_parent_survived] - E_children[mask_parent_survived]) < -precision:
+            if np.any(E_diff[mask_parent_survived] - E_children[mask_parent_survived] < -precision):
                 raise ValueError(f"FLUKA returned children with a surviving parent, however, there "
                                + f"was a larger energy loss than the children energy!")
             coll._acc_ionisation_loss -= np.sum(E_children[mask_parent_survived]*part.weight[mask_parent_survived])

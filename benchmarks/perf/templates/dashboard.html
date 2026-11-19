@@ -1,0 +1,565 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Xsuite · Performance history</title>
+<style>
+    :root {color-scheme: light; --bg:#f7f9fc;--paper:#fff;--ink:#19263c;--muted:#65758c;--hair:#e1e7f0;--blue:#375cb7;--blue-pale:#edf2fd;--teal:#167e72;--rust:#ba573b;--amber:#e6af55;--gray:#dce3ec; font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink)}.shell{max-width:1530px;margin:auto;padding:30px 38px 72px}
+    header{display:flex;justify-content:space-between;align-items:center;gap:22px;margin-bottom:25px;flex-wrap:wrap}
+    .eyebrow{color:var(--blue);text-transform:uppercase;font-size:11px;letter-spacing:.14em;font-weight:750;margin-bottom:7px}
+    h1{font-size:clamp(24px,2.2vw,33px);font-weight:730;letter-spacing:-.045em;margin:0 0 6px}h2{font-size:16px;letter-spacing:-.018em;margin:0;font-weight:690}p{line-height:1.55}
+    .subtitle{font-size:13px;color:var(--muted)}.quiet{color:var(--muted)}.toolbar{display:flex;flex-wrap:wrap;gap:11px;align-items:end;margin:18px 0 16px}
+    label.control{display:flex;flex-direction:column;gap:6px;font-size:11px;letter-spacing:.012em;font-weight:650;color:#566780}
+    select,input{background:white;color:var(--ink);font:inherit;font-weight:450;font-size:13px;padding:9px 11px;border:1px solid #cdd7e4;border-radius:7px;min-height:37px;max-width:380px}
+    label.control.wide{flex:1;min-width:220px}label.control.wide select{width:100%}label.control.date input{width:143px}
+    select:focus,input:focus,button:focus-visible{outline:2px solid #7fa3ec;outline-offset:1px}button{font:inherit;cursor:pointer}button:disabled{opacity:.45;cursor:default}
+    .panel{background:var(--paper);border:1px solid var(--hair);border-radius:11px;box-shadow:0 2px 6px rgba(20,43,80,.025)}
+    .summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:20px}.metric{padding:15px 17px}
+    .metric strong{font-weight:720;display:block;font-size:23px;font-variant-numeric:tabular-nums;letter-spacing:-.04em}.metric span{display:block;font-size:11.5px;color:var(--muted);margin-top:4px}
+    .panel-header{padding:19px 21px 15px;display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;border-bottom:1px solid var(--hair)}
+    .panel-header p{margin:5px 0 0;font-size:12px;color:var(--muted)}.segment{display:inline-flex;gap:2px;padding:3px;background:#eff3f9;border:1px solid #e4eaf3;border-radius:9px}
+    .segment button{border:0;border-radius:6px;padding:7px 12px;background:transparent;color:var(--muted);font-size:12px;font-weight:620}
+    .segment button.active{background:white;color:var(--blue);box-shadow:0 1px 4px #233c6820}
+    .legend{display:flex;gap:16px;flex-wrap:wrap;align-items:center;font-size:11px;color:var(--muted)}.dot{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px}
+    /* Saturated cells use shaded diagonal hatching (also reflected in the legend). */
+    .dot.saturated{width:13px;height:13px;vertical-align:middle;position:relative;color:transparent;font-size:0}
+    .dot.saturated::after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(45deg,
+      transparent 0 3px,#e2e8efb3 3px 5px,#101720a6 5px 6px,transparent 6px 8px)}
+    .dot.physics-flag{width:14px;height:14px;background:transparent!important;color:#15283b;text-align:center;font-size:18px;font-weight:900;line-height:13px;vertical-align:middle;text-shadow:0 0 2px #fff,0 0 4px #fff}
+    .timeline{overflow:auto;max-height:580px;scrollbar-gutter:stable;padding:0 0 5px;overscroll-behavior-inline:contain}
+    .timeline svg{display:block;max-width:none;flex:none}
+    .chart-area{display:flex;align-items:flex-start;width:max-content;min-width:100%}
+    .sticky-labels{flex:0 0 280px;width:280px;position:sticky;left:0;background:#fff;z-index:5;border-right:1px solid #e9edf4;box-shadow:5px 0 7px -8px #334b71}
+    .trend-y-axis{flex:0 0 105px;width:105px;position:sticky;left:0;z-index:6;background:#fff;border-right:1px solid #dce4ef;box-shadow:5px 0 7px -8px #334b71}
+    .labelrow{position:absolute;left:0;width:100%;padding:0 15px 0 18px;font-size:11px;color:#34455d;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+    .labelrow:hover{color:var(--blue);background:#f1f5ff}svg text{font-family:inherit}.caption{padding:10px 21px 15px;font-size:11px;color:var(--muted);border-top:1px solid #edf0f5;line-height:1.5}
+    .lower{margin-top:21px;display:grid;gap:21px}.table-scroll{overflow:auto;max-height:530px}
+    table{width:100%;border-collapse:collapse;font-size:12px}th{position:sticky;top:0;background:#f6f8fc;text-align:left;font-size:11px;color:#586984;letter-spacing:.01em;padding:12px 15px;z-index:1}
+    td{padding:12px 15px;border-top:1px solid #eef1f5;vertical-align:middle}tr.clickable{cursor:pointer}tr.clickable:hover{background:#f8fafe}tr.selected{background:#edf3ff}
+    td.name{min-width:320px;max-width:540px;overflow-wrap:anywhere}td.name strong{font-weight:650}td.name small{display:block;margin-top:4px;color:var(--muted);font-size:10.5px}
+    .mono{font-variant-numeric:tabular-nums;white-space:nowrap}.positive{color:var(--rust);font-weight:680}.negative{color:var(--teal);font-weight:680}
+    .pill{display:inline-flex;padding:3px 7px;border-radius:5px;background:#f0f3f8;color:#63718a;font-size:10px;font-weight:650}
+    .pill.good{background:#e9f5f0;color:var(--teal)}.pill.bad{background:#fff0ea;color:var(--rust)}
+    .compare-body{padding:18px 21px 20px}.compare-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.compare-grid label{min-width:0}.compare-grid select{max-width:none;width:100%}
+    .compare-outcome{margin-top:18px;border-top:1px solid var(--hair);padding-top:17px;display:flex;flex-wrap:wrap;align-items:start;gap:25px}
+    .big-change{font-weight:750;font-size:26px;letter-spacing:-.04em;font-variant-numeric:tabular-nums}.compare-detail{font-size:12px;color:var(--muted);line-height:1.7}
+    .compare-title{font-size:12px;color:var(--ink);font-weight:670;margin-bottom:11px}.empty{padding:24px;font-size:13px;color:var(--muted)}
+    .secondary-btn{padding:8px 11px;background:white;border:1px solid var(--hair);border-radius:7px;color:var(--blue);font-size:12px;font-weight:650}
+    .note{font-size:11.5px;color:var(--muted);max-width:1100px;margin:18px 1px 0}
+    @media(max-width:800px){.shell{padding:16px 12px 45px}.summary{grid-template-columns:repeat(2,1fr)}.compare-grid{grid-template-columns:1fr}.panel-header{padding:14px}.toolbar{gap:9px}td.name{min-width:220px}}
+  
+  .view-tabs{display:flex;gap:5px;background:#edf2f9;padding:5px;border-radius:11px;width:max-content;margin:18px 0 17px}
+  .view-tabs button{border:0;padding:11px 22px;background:transparent;border-radius:8px;color:#596b83;font-size:13px;font-weight:670}
+  .view-tabs button.active{background:#fff;color:var(--blue);box-shadow:0 1px 5px #273c5b20}
+  .compare-controls{display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:18px}
+  .compare-side{border:1px solid #e2e9f2;padding:15px;border-radius:9px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .compare-side h3{font-size:13px;margin:0;grid-column:span 2}
+  .compare-side label{display:flex;flex-direction:column;gap:6px;font-size:11px;font-weight:660;color:#65758c}
+  .compare-side label select,.compare-side input{width:100%;max-width:none}
+  .compare-side label.wide{grid-column:span 2}
+  .physics-detail{color:#536780;font-size:11px;padding:12px 18px;background:#f8fafd;border-left:3px solid #8295b1;line-height:1.7}
+  .physics-detail.problem{border-color:#b94c39;background:#fff9f7}
+  .flag{color:#bb503e;font-weight:780}
+  .mini{font-size:10px;color:#7c8ca3}
+  .entry-btn{border:0;background:transparent;text-align:left;color:inherit;font:inherit;cursor:pointer;padding:0;width:100%}
+  .entry-btn:hover{text-decoration:underline;text-decoration-color:#97a9c2}
+  .machine-title{font-size:10px;color:#8190a6}
+  @media(max-width:850px){.compare-controls{grid-template-columns:1fr}.compare-side{grid-template-columns:1fr}.compare-side h3,.compare-side label.wide{grid-column:span 1}}
+  #prPanel > .panel{margin-bottom:20px}
+  .pr-controls{padding:0 20px 18px}.pr-controls .wide select{max-width:none}.pr-meta{padding:0 20px 20px}
+  .pr-overview-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;padding:18px 20px 20px}
+  .pr-overview-card{min-width:0;border:1px solid var(--hair);border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:14px}
+  .pr-card-heading{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+  .pr-card-heading h3{margin:0;font-size:15px;font-weight:690}.pr-card-heading .pill{font-size:11px;padding:5px 8px;white-space:normal}
+  .pill.warn{background:#fff5e0;color:#8b5b10}
+  .pr-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 10px}
+  .pr-metric{min-width:0}.pr-metric span,.pr-metric small{display:block;font-size:11px;color:var(--muted);overflow-wrap:anywhere}
+  .pr-metric strong{display:block;font-size:23px;font-weight:720;letter-spacing:-.04em;font-variant-numeric:tabular-nums;margin:5px 0 3px}
+  .pr-card-note{font-size:11px;color:var(--muted);margin:0}
+  .pr-revisions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 12px;border-top:1px solid var(--hair);padding-top:12px;margin-top:auto}
+  .pr-revision{display:flex;align-items:baseline;gap:9px;font-size:12px;flex-wrap:wrap}.pr-revision>span:first-child{color:var(--muted);min-width:55px}
+  .pr-revision a,.pr-card-footer a{color:var(--blue);text-decoration:none}.pr-revision a:hover,.pr-card-footer a:hover{text-decoration:underline}
+  .pr-card-footer{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--muted)}
+  .pr-revision-notice{margin:14px 20px 0;font-size:12px;color:var(--muted);overflow-wrap:anywhere}.pr-revision-notice.mismatch{color:var(--rust);font-weight:650}
+  #prPhysicsResults>a{display:inline-block;margin-bottom:12px;font-size:12px;color:var(--blue)}
+  #prBenchmarkMeta{overflow-wrap:anywhere}
+  @media(max-width:850px){.pr-overview-grid{grid-template-columns:1fr;padding:14px}.pr-controls{padding:0 14px 14px}.pr-controls .wide{min-width:0;flex-basis:100%}.pr-meta{padding:0 14px 14px}.pr-revision-notice{margin:14px 14px 0}}
+  @media(max-width:480px){.pr-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.pr-revisions{grid-template-columns:1fr}.pr-overview-card{padding:13px}}
+  .heatmap-physics-popup {
+    position: fixed;
+    z-index: 100;
+    max-width: min(440px, calc(100vw - 24px));
+    max-height: min(400px, calc(100vh - 24px));
+    overflow: auto;
+    padding: 14px 18px;
+    background: white;
+    border: 1px solid #dce4ef;
+    border-left: 3px solid #b94c39;
+    border-radius: 8px;
+    box-shadow: 0 6px 24px #19263c25;
+    font-size: 11px;
+    line-height: 1.7;
+    overflow-wrap: anywhere;
+  }
+  .heatmap-physics-popup strong {
+    display: block;
+    margin-bottom: 7px;
+  }
+</style></head>
+<body><main class="shell">
+<header><div><div class="eyebrow">Xsuite / Benchmarking</div><h1>Performance history</h1><div class="subtitle">Measurements across runs, revisions, branches, and hardware.</div></div><div class="subtitle" id="lastUpdated"></div></header>
+<div class="view-tabs"><button id="historyMode" class="active">History</button><button id="compareMode">Compare two sets</button><button id="prMode">Pull Requests</button></div>
+<div id="historyPanel">
+<section class="toolbar"><label class="control">Branch<select id="branch"></select></label>
+<label class="control date">From<input id="dateFrom" type="date"></label><label class="control date">To<input id="dateTo" type="date"></label>
+<label class="control">Heatmap reference<select id="heatReference"><option value="scheduled">Previous scheduled</option><option value="first">First in timeframe</option><option value="mean">Average in timeframe</option><option value="median">Median in timeframe</option></select></label>
+<label class="control wide">Benchmark filter<input id="search" type="search" placeholder="Filter by name or group…"></label></section>
+<div class="summary" id="summary"></div>
+<section class="panel"><div class="panel-header"><div><h2 id="timelineTitle">All benchmarks · chronological overview</h2><p id="timelineSubtitle">Median runtime changes relative to the previous compatible scheduled measurement.</p></div>
+<div style="display:flex;gap:8px;align-items:center"><button class="secondary-btn" id="backButton" hidden>All benchmarks</button><div class="segment"><button id="overviewBtn" class="active">Heatmap</button><button id="trendBtn">Trend</button></div></div></div>
+<div class="timeline" id="timeline"></div><div class="caption"><div class="legend" id="legend"></div><div style="margin-top:7px">Each column represents a run, or a combined daily CERN measurement on the online dashboard. Branch, Xcoll release, revision, and machine are labelled above; dashed lines separate revisions. A red corner indicates a failed physics screening check. Hover for details.</div></div></section>
+<div class="lower"><section class="panel"><div class="panel-header"><div><h2>Benchmarks</h2><p>Click a benchmark to inspect its trend; click its physics status for detailed deviations.</p></div><span class="subtitle" id="tableCount"></span></div>
+<div class="table-scroll"><table><thead><tr><th>Benchmark</th><th>Latest median</th><th>vs reference</th><th>vs first</th><th>Physics</th><th>Runs</th><th>Revision</th></tr></thead><tbody id="tableBody"></tbody></table></div></section></div>
+</div>
+<div id="comparePanel" hidden>
+<section class="panel"><div class="panel-header"><div><h2>Compare two sets of measurements</h2><p>Choose a baseline and a candidate. Each side picks the latest measurement per benchmark matching its filters. Only identical workloads on the same machine are compared directly.</p></div></div>
+<div class="compare-controls"><div class="compare-side"><h3>Baseline</h3><label>Branch<select id="baseBranch"></select></label><label>Revision<select id="baseRevision"></select></label><label>From<input id="baseFrom" type="date"></label><label>To<input id="baseTo" type="date"></label></div>
+<div class="compare-side"><h3>Candidate</h3><label>Branch<select id="candBranch"></select></label><label>Revision<select id="candRevision"></select></label><label>From<input id="candFrom" type="date"></label><label>To<input id="candTo" type="date"></label></div></div></section>
+<div class="summary" style="margin-top:17px" id="compareSummary"></div>
+<section class="panel"><div class="panel-header"><div><h2>Performance differences · all benchmarks</h2><p>Positive percentages mean slower candidate performance. Physics flags refer to the candidate’s latest scheduled comparison, not an arbitrary comparison of the two selected sets.</p></div><label class="control">Search<input id="compareSearch" type="search" placeholder="Filter benchmarks…"></label></div>
+<div class="table-scroll"><table><thead><tr><th>Benchmark</th><th>Baseline median</th><th>Candidate median</th><th>Change</th><th>Compatibility</th><th>Physics (daily)</th><th>Machine</th></tr></thead><tbody id="compareTable"></tbody></table></div></section>
+</div>
+<div id="prPanel" hidden>
+<section class="panel"><div class="panel-header"><div><h2>Pull request comparisons</h2><p>Choose a PR, then select its benchmark revision and Everest physics run independently.</p></div></div>
+<div class="toolbar pr-controls"><label class="control">Pull request<select id="prNumber"></select></label><label class="control wide">Benchmark revision<select id="prRun"></select></label><label class="control wide">Physics workflow run<select id="prPhysicsRun"></select></label></div>
+<div id="prMetadata" class="subtitle pr-meta"></div></section>
+<section class="panel" id="prOverviewPanel"><div class="panel-header"><div><h2>Overview</h2><p>Latest CPU, FLUKA, and Geant4 results for the selected revision, independent of the benchmark filter.</p></div></div>
+<div id="prRevisionNotice" class="pr-revision-notice" hidden></div>
+<div class="pr-overview-grid" id="prSummary"></div></section>
+<section class="panel" id="prPhysicsPanel"><div class="panel-header"><div><h2>Everest reference validation</h2><p id="prPhysicsMeta"></p></div></div><div id="prPhysicsResults" style="padding:14px 20px 20px"></div></section>
+<section class="panel" id="prBenchmarkPanel"><div class="panel-header"><div><h2>Changes relative to tested base</h2><p>Positive percentages mean slower PR performance. Each engine retains its own paired measurements. Select a row for workload and physics details.</p><p id="prBenchmarkMeta"></p></div><label class="control">Filter<input id="prFilter" type="search" placeholder="Filter benchmarks…"></label></div>
+<div id="prBars" style="padding:14px 20px"></div>
+<div class="table-scroll"><table><thead><tr><th>Engine</th><th>Benchmark</th><th>Base median</th><th>PR median</th><th>Change</th><th>Timing</th><th>Physics vs main</th><th>Physics vs scheduled</th></tr></thead><tbody id="prTable"></tbody></table></div></section>
+</div>
+<p class="note">Screening is not a scientific validation suite. Missing/unverified physics results are not treated as agreement. Hardware and differing workloads cannot be compared as if equivalent. Full raw physics references are retained only for the next scheduled comparison.</p>
+</main>
+<script>
+'use strict';
+const runs = /*__BENCHMARK_DATA__*/null;
+const prRuns = /*__PR_DATA__*/null;
+const $=id=>document.getElementById(id);
+const NS='http://www.w3.org/2000/svg';
+const state={selected:null,trend:false,mode:'history'};
+const unique=a=>[...new Set(a)];
+const short=sha=>String(sha||'unknown').slice(0,8);
+const dateOnly=r=>String(r.datetime||'').slice(0,10);
+const secs=s=>Number.isFinite(s)?s<1e-3?(s*1e6).toFixed(1)+' µs':s<1?(s*1e3).toFixed(2)+' ms':s.toFixed(3)+' s':'—';
+const pct=(oldV,newV)=>oldV>0?100*(newV/oldV-1):NaN;
+const fmtPct=v=>Number.isFinite(v)?(v>0?'+':'')+v.toFixed(1)+'%':'—';
+const sig=e=>JSON.stringify(e.signature||{});
+const nameShort=name=>String(name).split('::').at(-1);
+function elem(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=String(text);if(cls)e.className=cls;return e;}
+function option(select,value,label){const o=elem('option',label);o.value=value;select.append(o);}
+function svg(tag,attrs,parent,text){const x=document.createElementNS(NS,tag);for(const [k,v] of Object.entries(attrs||{}))x.setAttribute(k,String(v));if(text!==undefined)x.textContent=String(text);if(parent)parent.append(x);return x;}
+function tooltip(target,text){svg('title',{},target,text);}
+function labelMachine(r){return String(r.machine||r.physical_host||'unknown').replace(/^cern-openstack-xcoll-vm-v1$/,'CERN VM').slice(0,26);}
+function description(r){const comps=r.components||[];const lines=comps.length?comps.map(c=>`${c.profile}: Xcoll ${c.release||'unknown'} · ${short(c.sha)} · ${c.datetime}`):[];return `${r.branch} · Xcoll ${r.release||'unknown'} · ${r.datetime} UTC\n${r.machine}\n${lines.join('\n')}`;}
+function bench(r,name){return r.entries.find(e=>e.name===name)||null;}
+function psFor(name,rr){return rr.flatMap(r=>{const e=bench(r,name);return e?[{run:r,e}]:[];});}
+function matchName(e,q){q=q.trim().toLowerCase();return !q||e.name.toLowerCase().includes(q)||e.group.toLowerCase().includes(q);}
+function allNames(rr,q=''){return unique(rr.flatMap(r=>r.entries.filter(e=>matchName(e,q)).map(e=>e.name))).sort();}
+function compatible(a,b){return !!a&&!!b&&a.run.machine===b.run.machine&&sig(a.e)===sig(b.e);}
+// References for scheduled/manual history use all earlier records, not the date filter.
+// A merged daily column may contain measurements taken at different times.
+function pointTime(p){return p.e.datetime||p.run.datetime;}
+function comparePointTime(a,b){return pointTime(a).localeCompare(pointTime(b))||a.run.id.localeCompare(b.run.id);}
+function heatReference(current,visible,history,mode){
+ const matching=visible.filter(p=>compatible(p,current)).sort(comparePointTime);
+ if(mode==='first')return matching.length?{value:matching[0].e.median,label:'first in timeframe · '+pointTime(matching[0])+' UTC'}:null;
+ if(mode==='mean'||mode==='median'){
+  const values=matching.map(p=>p.e.median).sort((a,b)=>a-b),n=values.length;
+  if(!n)return null;
+  const value=mode==='mean'?values.reduce((a,b)=>a+b,0)/n:(values[Math.floor((n-1)/2)]+values[Math.floor(n/2)])/2;
+  return {value,label:(mode==='mean'?'average':'median')+' of '+n+' compatible measurements in timeframe'};
+ }
+ const earlier=history.filter(p=>compatible(p,current)&&comparePointTime(p,current)<0).sort(comparePointTime);
+ // A manual run never displaces the official scheduled reference. On branches
+ // without a scheduled reference, prefer a same-branch earlier measurement.
+ const scheduled=earlier.filter(p=>p.run.trigger==='schedule'&&p.run.branch==='main'&&
+  (current.run.trigger!=='schedule'||pointTime(p).slice(0,10)<pointTime(current).slice(0,10))).at(-1);
+ const fallback=earlier.filter(p=>p.run.branch===current.run.branch).at(-1);
+ const ref=scheduled||fallback;
+ if(!ref)return null;
+ return {value:ref.e.median,label:(scheduled?'previous scheduled':'previous compatible (no scheduled reference)')+' · '+pointTime(ref)+' UTC'};
+}
+function selectedReference(name,current,visible){return heatReference(current,visible,psFor(name,runs),$('heatReference').value);}
+function prior(points){const current=points.at(-1);if(!current)return null;for(let i=points.length-2;i>=0;i--)if(compatible(points[i],current))return points[i];return null;}
+function physics(e){return e?.physics||{status:'NOT_CHECKED',summary:'No scheduled comparison available',details:[]};}
+function statusClass(status){return status==='CHANGED'?'bad':status==='OK'?'good':'';}
+function physicsCell(e,span=false){const x=physics(e),btn=elem('button',x.status||'—','entry-btn pill '+statusClass(x.status));btn.title=x.summary||'';btn.onclick=event=>{event.stopPropagation();const row=btn.closest('tr');const next=row.nextElementSibling;if(next?.classList?.contains('physics-expand')){next.remove();return;}const tr=elem('tr',undefined,'physics-expand'),td=elem('td');td.colSpan=span?7:7;const box=elem('div',undefined,'physics-detail '+(x.status==='CHANGED'?'problem':''));box.append(elem('strong',(x.status||'Unknown')+' · '+(x.summary||'')));for(const d of x.details||[])box.append(elem('div',d));td.append(box);tr.append(td);row.after(tr);};return btn;}
+function selectBranch(id,preferred){const el=$(id);el.replaceChildren();option(el,'__all__','All branches');const branches=unique(runs.map(r=>r.branch)).sort((a,b)=>a==='main'?-1:b==='main'?1:a.localeCompare(b));branches.forEach(b=>option(el,b,b));el.value=branches.includes(preferred)?preferred:'__all__';}
+function historyRuns(){return runs.filter(r=>($('branch').value==='__all__'||r.branch===$('branch').value)&&(!$('dateFrom').value||dateOnly(r)>=$('dateFrom').value)&&(!$('dateTo').value||dateOnly(r)<=$('dateTo').value));}
+function revisionSections(rr){const sections=[];for(let i=0;i<rr.length;i++){const r=rr[i],prior=sections.at(-1);if(prior&&r.sha!=='mixed'&&prior.sha===r.sha&&prior.branch===r.branch&&prior.release===r.release&&prior.machine===r.machine)prior.end=i+1;else sections.push({start:i,end:i+1,sha:r.sha,branch:r.branch,release:r.release,machine:r.machine});}return sections;}
+function layout(rr,minW=144){const sections=revisionSections(rr),widths=Array(rr.length).fill(minW);for(const s of sections){const name=Math.min(255,Math.max(155,String(s.branch).length*7+25));const w=Math.max(name,minW*(s.end-s.start));for(let i=s.start;i<s.end;i++)widths[i]=w/(s.end-s.start);}const edges=[0];for(const w of widths)edges.push(edges.at(-1)+w);return{edges,centers:widths.map((w,i)=>edges[i]+w/2),widths,total:edges.at(-1)};}
+// Keep the original SVG text styling: only wrap linkable labels in SVG anchors.
+const HEADER_REPO='https://github.com/xsuite/xcoll';
+function headerUrl(kind,value){
+ const ref=String(value||'');
+ if(!ref||ref==='unknown'||ref==='mixed'||ref==='HEAD')return null;
+ if(kind==='branch')return `${HEADER_REPO}/tree/${ref.split('/').map(encodeURIComponent).join('/')}`;
+ if(kind==='commit'&&/^[0-9a-f]{7,40}$/i.test(ref))return `${HEADER_REPO}/tree/${ref}`;
+ if(kind==='release'&&/^v?\d+\.\d+\.\d+$/.test(ref))return `${HEADER_REPO}/releases/tag/v${ref.replace(/^v/,'')}`;
+ return null;
+}
+function headerLabel(pic,attrs,text,url,info){
+ const parent=url?svg('a',{href:url,target:'_blank',rel:'noopener noreferrer',style:'cursor:pointer;text-decoration:none'},pic):pic;
+ const label=svg('text',attrs,parent,text);
+ tooltip(label,info);
+ return label;
+}
+function headers(pic,rr,L,x0=0){
+ revisionSections(rr).forEach((sec,k)=>{
+  const left=x0+L.edges[sec.start],right=x0+L.edges[sec.end],mid=(left+right)/2,info=description(rr[sec.start]);
+  svg('rect',{x:left+2,y:4,width:right-left-4,height:77,rx:5,fill:k%2?'#f2f5fa':'#f7f9fc'},pic);
+  headerLabel(pic,{x:mid,y:20,fill:'#455776','font-size':11,'font-weight':700,'text-anchor':'middle'},sec.branch,headerUrl('branch',sec.branch),info);
+  headerLabel(pic,{x:mid,y:37,fill:'#526c91','font-size':10,'font-weight':630,'text-anchor':'middle'},`Xcoll ${sec.release||'unknown'}`,headerUrl('release',sec.release),info);
+  headerLabel(pic,{x:mid,y:54,fill:'#71819a','font-size':10,'text-anchor':'middle'},short(sec.sha),headerUrl('commit',sec.sha),info);
+ });
+ rr.forEach((r,i)=>{const t=svg('text',{x:x0+L.centers[i],y:72,fill:'#8290a6','font-size':9,'text-anchor':'middle'},pic,labelMachine(r));tooltip(t,description(r));});
+}
+function boundaries(pic,rr,L,x0,ymax){for(const sec of revisionSections(rr).slice(1))svg('line',{x1:x0+L.edges[sec.start],x2:x0+L.edges[sec.start],y1:83,y2:ymax,stroke:'#8295b1','stroke-width':1.3,'stroke-dasharray':'5 5'},pic);}
+function axis(pic,rr,L,x0,y){rr.forEach((r,i)=>{const t=svg('text',{x:x0+L.centers[i],y,fill:'#8190a6','font-size':10,'text-anchor':'middle'},pic,dateOnly(r).slice(5));tooltip(t,description(r));});}
+// Fixed logarithmic runtime-ratio scale; interpolate between contrast anchors.
+const HEATMAP_RATIOS = [1.03, 1.10, 1.25, 1.5, 2, 4];
+const HEATMAP_SLOW = ['#e9eff9','#ffdccb','#f89e78','#e35d41','#b92520','#740014'];
+const HEATMAP_FAST = ['#e9eff9','#bee8dc','#66c6af','#259a83','#006f61','#004139'];
+function color(v){
+  if(!Number.isFinite(v)) return '#e1e8f1';
+  if(Math.abs(v)<=3) return '#e9eff9';
+  const ratio = Math.max(1e-12, 1+v/100);
+  const magnitude = Math.max(ratio,1/ratio);
+  const palette = v>0 ? HEATMAP_SLOW : HEATMAP_FAST;
+  const last = HEATMAP_RATIOS.length-1;
+  if(magnitude>=HEATMAP_RATIOS[last]) return palette[last];
+  const i = HEATMAP_RATIOS.findIndex(r=>r>=magnitude);
+  if(i<=0) return palette[0];
+  const t = (Math.log(magnitude)-Math.log(HEATMAP_RATIOS[i-1])) /
+            (Math.log(HEATMAP_RATIOS[i])-Math.log(HEATMAP_RATIOS[i-1]));
+  const a = palette[i-1], b = palette[i];
+  const rgb = [1,3,5].map(k=>Math.round(
+    parseInt(a.slice(k,k+2),16)*(1-t)+parseInt(b.slice(k,k+2),16)*t));
+  return '#'+rgb.map(c=>c.toString(16).padStart(2,'0')).join('');
+}
+function heatmapSaturated(v){return Number.isFinite(v)&&(v<=-75||v>=300);}
+function markHeatmapSaturation(pic,rect,v){
+  if(!heatmapSaturated(v)) return;
+  // Diagonal hatching denotes a clipped colour scale, not changed physics.
+  const id='heatmap-saturation-hatch';
+  if(!pic.querySelector('pattern#'+id)){
+    const pattern=svg('pattern',{id,patternUnits:'userSpaceOnUse',width:8,height:8,
+      patternTransform:'rotate(45)'},svg('defs',{},pic));
+    // A fine, light-grey offset stroke adds contrast without overpowering the cell.
+    svg('path',{d:'M0 0 V8',fill:'none',stroke:'#e2e8ef',
+      'stroke-opacity':.7,'stroke-width':2.2,transform:'translate(1 0)'},pattern);
+    svg('path',{d:'M0 0 V8',fill:'none',stroke:'#101720',
+      'stroke-opacity':.65,'stroke-width':1.15},pattern);
+  }
+  svg('rect',{x:rect.getAttribute('x'),y:rect.getAttribute('y'),
+    width:rect.getAttribute('width'),height:rect.getAttribute('height'),rx:4,
+    fill:`url(#${id})`,'pointer-events':'none','aria-hidden':'true'},pic);
+}
+function showHeatmapPhysics(event, check, name, run) {
+  event.stopPropagation();
+  document.querySelector('.heatmap-physics-popup')?.remove();
+  const popup = elem('div', undefined, 'heatmap-physics-popup');
+  popup.append(
+    elem('strong', name),
+    elem('div', description(run), 'quiet'),
+    elem('strong', `${check.status} · ${check.summary || ''}`)
+  );
+  for (const detail of check.details || [])
+    popup.append(elem('div', detail));
+  document.body.append(popup);
+  const bounds = popup.getBoundingClientRect();
+  popup.style.left = Math.max(12,
+    Math.min(event.clientX + 12, window.innerWidth - bounds.width - 12)
+  ) + 'px';
+  popup.style.top = Math.max(12,
+    Math.min(event.clientY + 12, window.innerHeight - bounds.height - 12)
+  ) + 'px';
+  const dismiss = e => {
+    if (e.type === 'keydown' && e.key !== 'Escape') return;
+    if (e.type === 'pointerdown' && popup.contains(e.target)) return;
+    popup.remove();
+    document.removeEventListener('pointerdown', dismiss);
+    document.removeEventListener('keydown', dismiss);
+  };
+  document.addEventListener('pointerdown', dismiss);
+  document.addEventListener('keydown', dismiss);
+}
+function markHeatmapPhysics(pic,rect,check,onClick){
+  if(check.status!=='CHANGED') return;
+  const x=Number(rect.getAttribute('x'))+Number(rect.getAttribute('width'))-10;
+  const y=Number(rect.getAttribute('y'))+9;
+  const d=`M${x-4.5} ${y-4.5} L${x+4.5} ${y+4.5} M${x+4.5} ${y-4.5} L${x-4.5} ${y+4.5}`;
+  const mark=svg('g',{},pic);
+  // Transparent hit area covering the cross, including its interior.
+  svg('rect',{x:x-11,y:y-11,width:22,height:22,fill:'transparent',
+    'pointer-events':'all'},mark);
+  // Draw a white shadow/halo below a dark X, visible on both heatmap palettes.
+  svg('path',{d,fill:'none',stroke:'#fff','stroke-width':5,
+    'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true',
+    'pointer-events':'none'},mark);
+  svg('path',{d,fill:'none',stroke:'#15283b','stroke-width':2.6,
+    'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true',
+    'pointer-events':'none'},mark);
+  tooltip(mark,(check.details||[]).join('\n')||'Physics changed');
+  mark.style.cursor='pointer';mark.addEventListener('click',onClick);
+}
+const HEATMAP_LEGEND = [
+  [color(-75),'≤−75% (scale limit)',true],
+  [color(-50),'−50%'],[color(-20),'−20%'],[color(-10),'−10%'],
+  [color(0),'within ±3%'],[color(10),'+10%'],[color(25),'+25%'],
+  [color(50),'+50%'],[color(100),'+100%'],
+  [color(300),'≥+300% (scale limit)',true],
+  [color(NaN),'no compatible reference'],[null,'physics changed (X)',false,true],
+];
+function setSelected(name){state.selected=name;state.trend=true;renderHistory();}
+function heatmap(rr,names){const area=$('timeline');area.replaceChildren();const top=110,row=29,bottom=52,L=layout(rr,150),h=top+names.length*row+bottom,w=Math.max(area.clientWidth-280,L.total+35);const container=elem('div',undefined,'chart-area');area.append(container);const labels=elem('div',undefined,'sticky-labels');labels.style.height=h+'px';container.append(labels);const hd=elem('div','BENCHMARK');hd.style.cssText='position:absolute;top:17px;left:18px;font-size:11px;color:#8290a7;font-weight:700';labels.append(hd);const pic=svg('svg',{width:w,height:h,viewBox:`0 0 ${w} ${h}`,role:'img'},container);headers(pic,rr,L);for(let i=0;i<names.length;i++){const y=top+i*row,name=names[i];const label=elem('div',nameShort(name),'labelrow');label.title=name;label.style.top=(y+3)+'px';label.style.height=(row-4)+'px';label.onclick=()=>setSelected(name);labels.append(label);const p=psFor(name,rr),history=psFor(name,runs),mode=$('heatReference').value;for(let j=0;j<rr.length;j++){const e=bench(rr[j],name);if(!e)continue;const reference=heatReference({run:rr[j],e},p,history,mode);const val=reference?pct(reference.value,e.median):NaN;const r=svg('rect',{x:L.edges[j]+5,y:y+2,width:L.widths[j]-9,height:row-5,rx:4,fill:color(val),stroke:'#fff'},pic);tooltip(r,`${name}\n${description(rr[j])}\n${secs(e.median)} · ${reference?fmtPct(val)+' vs '+reference.label:'No compatible reference'}\nCompiler: ${e.compiler?.version||'not recorded'}\nPhysics: ${physics(e).status}`);r.style.cursor='pointer';r.addEventListener('click',()=>setSelected(name));markHeatmapSaturation(pic,r,val);markHeatmapPhysics(pic,r,physics(e),event=>showHeatmapPhysics(event,physics(e),name,rr[j]));}}boundaries(pic,rr,L,0,top+names.length*row+4);axis(pic,rr,L,0,top+names.length*row+27);area.scrollLeft=0;}
+function trend(rr,name){
+ const area=$('timeline');area.replaceChildren();const p=psFor(name,rr);
+ if(!p.length){area.append(elem('div','No matching series','empty'));return;}
+ const L=layout(rr,145),left=105,h=390,top=113,bottom=52;
+ // The y axis lives in a separate sticky pane. The horizontal timeline can
+ // scroll independently without moving its runtime labels out of sight.
+ const w=Math.max(area.clientWidth-left,L.total+35);
+ const container=elem('div',undefined,'chart-area');area.append(container);
+ const axisPane=elem('div',undefined,'trend-y-axis');container.append(axisPane);
+ const yAxis=svg('svg',{width:left,height:h,role:'img','aria-label':'Runtime axis'},axisPane);
+ const pic=svg('svg',{width:w,height:h,role:'img','aria-label':'Runtime history for '+name},container);
+ headers(pic,rr,L,0);
+ const v=p.map(x=>x.e.median),low=Math.min(...v),high=Math.max(...v);
+ const pad=(high-low)*.13||low*.1||1e-6;
+ const mn=Math.max(0,low-pad),mx=high+pad;
+ const yAt=t=>top+(h-top-bottom)*(mx-t)/(mx-mn);
+ for(let i=0;i<5;i++){
+  const val=mn+(mx-mn)*i/4,y=yAt(val);
+  svg('line',{x1:0,x2:w-5,y1:y,y2:y,stroke:'#e6ebf3'},pic);
+  svg('line',{x1:left-7,x2:left,y1:y,y2:y,stroke:'#cdd7e6'},yAxis);
+  svg('text',{x:left-11,y:y+4,fill:'#71819a','font-size':11,'text-anchor':'end'},yAxis,secs(val));
+ }
+ svg('text',{x:13,y:top-17,fill:'#71819a','font-size':11},yAxis,'Runtime');
+ boundaries(pic,rr,L,0,h-bottom);
+ let last=null;
+ for(const x of p){
+  const i=rr.indexOf(x.run),xx=L.centers[i],yy=yAt(x.e.median);
+  if(last&&i===last.i+1&&compatible(last.p,x))
+   svg('line',{x1:last.x,y1:last.y,x2:xx,y2:yy,stroke:'#375cb7','stroke-width':2.4},pic);
+  const c=svg('circle',{cx:xx,cy:yy,r:5,fill:physics(x.e).status==='CHANGED'?'#b64030':'#375cb7',stroke:'#fff','stroke-width':1.5},pic);
+  tooltip(c,`${name}\n${description(x.run)}\nMedian ${secs(x.e.median)}\nPhysics ${physics(x.e).status}`);
+  last={i,x:xx,y:yy,p:x};
+ }
+ axis(pic,rr,L,0,h-20);
+}
+
+function renderTable(rr,names){const tbody=$('tableBody');tbody.replaceChildren();const all=names.map(name=>{const pp=psFor(name,rr),now=pp.slice().sort(comparePointTime).at(-1),ref=selectedReference(name,now,pp),first=pp.filter(p=>compatible(p,now)).sort(comparePointTime)[0];return {name,pp,now,ref,first,delta:ref?pct(ref.value,now.e.median):NaN};});all.sort((a,b)=>(Number.isFinite(b.delta)?b.delta:-Infinity)-(Number.isFinite(a.delta)?a.delta:-Infinity)||a.name.localeCompare(b.name));for(const r of all){const tr=elem('tr',undefined,'clickable');tr.onclick=()=>setSelected(r.name);const n=elem('td',undefined,'name');n.append(elem('strong',r.name),elem('small',r.now.e.group));tr.append(n);tr.append(elem('td',secs(r.now.e.median),'mono'));const diff=elem('td',fmtPct(r.delta),'mono '+(r.delta>3?'positive':r.delta< -3?'negative':''));diff.title=r.ref?r.ref.label:'No compatible reference';tr.append(diff);tr.append(elem('td',r.first?fmtPct(pct(r.first.e.median,r.now.e.median)):'—','mono'));const status=elem('td');status.append(physicsCell(r.now.e));tr.append(status);tr.append(elem('td',r.pp.length,'mono'));tr.append(elem('td',short(r.now.run.sha)+' · '+labelMachine(r.now.run),'mono quiet'));tbody.append(tr);}return all;}
+function renderHistory(){const rr=historyRuns(),names=allNames(rr,$('search').value);if(state.selected&&!names.includes(state.selected))state.selected=null;if(!state.selected)state.trend=false;$('overviewBtn').classList.toggle('active',!state.trend);$('trendBtn').classList.toggle('active',state.trend);$('backButton').hidden=!state.selected;const latest=rr.at(-1);const rows=names.map(name=>{const pp=psFor(name,rr);const now=pp.slice().sort(comparePointTime).at(-1);return{pp,ref:selectedReference(name,now,pp),now};});const slow=rows.filter(x=>x.ref&&pct(x.ref.value,x.now.e.median)>=10).length;const fast=rows.filter(x=>x.ref&&pct(x.ref.value,x.now.e.median)<=-10).length;const failed=rows.filter(x=>physics(x.now.e).status==='CHANGED').length;const box=$('summary');box.replaceChildren();for(const [label,value] of [['Runs / days in view',rr.length],['Benchmark series',names.length],['Slowdowns ≥10%',slow],['Physics flags',failed]]){const card=elem('div',undefined,'metric panel');card.append(elem('strong',value),elem('span',label));box.append(card);}const title=$('timelineTitle');title.textContent=state.trend&&state.selected?state.selected:'All benchmarks · chronological overview';$('timelineSubtitle').textContent=state.trend?'Individual median runtimes; lines break across machines or different workloads.':'Each cell shows runtime change from '+$('heatReference').selectedOptions[0].text.toLowerCase()+'.';if(rr.length&&names.length){if(state.trend&&state.selected)trend(rr,state.selected);else heatmap(rr,names);}else $('timeline').replaceChildren(elem('div','No measurements match the filters.','empty'));const legend=$('legend');legend.replaceChildren();for(const[c,t,saturated,physicsFlag]of HEATMAP_LEGEND){const e=elem('span'),dot=elem('i',undefined,'dot');if(physicsFlag){dot.classList.add('physics-flag');dot.textContent='×';}else{dot.style.backgroundColor=c;if(saturated)dot.classList.add('saturated');}e.append(dot,document.createTextNode(t));legend.append(e);}renderTable(rr,names);$('tableCount').textContent=latest?`${dateOnly(latest)} · ${names.length} visible benchmarks`:'No runs';}
+function fillRevision(side){const branch=$(side+'Branch').value,choice=$(side+'Revision'),old=choice.value;choice.replaceChildren();option(choice,'__latest__','Latest available per benchmark');const relevant=runs.filter(r=>branch==='__all__'||r.branch===branch);let shas=unique(relevant.flatMap(r=>(r.components||[]).map(c=>c.sha)));if(!shas.length)shas=unique(relevant.map(r=>r.sha));shas.forEach(sha=>option(choice,sha,short(sha)));choice.value=shas.includes(old)?old:'__latest__';}
+function setRuns(side){const branch=$(side+'Branch').value,revision=$(side+'Revision').value,min=$(side+'From').value,max=$(side+'To').value;return runs.filter(r=>(branch==='__all__'||r.branch===branch)&&(!min||dateOnly(r)>=min)&&(!max||dateOnly(r)<=max)).flatMap(r=>r.entries.filter(e=>revision==='__latest__'||e.sha===revision||r.sha===revision||r.components?.some(c=>c.sha===revision)&&r.components.length===1).map(e=>({run:r,e})));}
+function latestPerName(points){const m=new Map();for(const p of points)m.set(p.e.name,p);return m;}
+function compareSets(){const left=latestPerName(setRuns('base')),right=latestPerName(setRuns('cand')),names=unique([...left.keys(),...right.keys()]).filter(n=>n.toLowerCase().includes($('compareSearch').value.trim().toLowerCase())).sort();const rows=names.map(name=>{const a=left.get(name),b=right.get(name),same=compatible(a,b),delta=same?pct(a.e.median,b.e.median):NaN;return{name,a,b,same,delta};});rows.sort((a,b)=>{if(Number.isFinite(a.delta)&&Number.isFinite(b.delta))return b.delta-a.delta;if(Number.isFinite(a.delta))return-1;if(Number.isFinite(b.delta))return 1;return a.name.localeCompare(b.name);});const summary=$('compareSummary');summary.replaceChildren();for(const [label,value]of [['Cases',rows.length],['Comparable',rows.filter(r=>r.same).length],['Slowdowns ≥10%',rows.filter(r=>r.delta>=10).length],['Speed-ups ≥10%',rows.filter(r=>r.delta<=-10).length]]){const card=elem('div',undefined,'metric panel');card.append(elem('strong',value),elem('span',label));summary.append(card);}const tbody=$('compareTable');tbody.replaceChildren();for(const r of rows){const tr=elem('tr');const n=elem('td',undefined,'name');n.append(elem('strong',r.name));tr.append(n);tr.append(elem('td',r.a?secs(r.a.e.median):'—','mono'),elem('td',r.b?secs(r.b.e.median):'—','mono'));const change=elem('td',fmtPct(r.delta),'mono '+(r.delta>3?'positive':r.delta< -3?'negative':''));tr.append(change);const reason=!r.a?'New in candidate':!r.b?'Missing from candidate':r.a.run.machine!==r.b.run.machine?'Different machines':sig(r.a.e)!==sig(r.b.e)?'Different workloads':'Comparable';tr.append(elem('td',reason,'mini'));const stat=elem('td');if(r.b)stat.append(physicsCell(r.b.e,true));else stat.textContent='—';tr.append(stat);tr.append(elem('td',r.b?labelMachine(r.b.run):r.a?labelMachine(r.a.run):'—','mini'));tbody.append(tr);}}
+function prRunKey(r){return r?`${r.run_id}-${r.attempt}`:'';}
+function prRunLabel(r){return r.kind==='physics'?'Everest physics':({fluka:'FLUKA',geant4:'Geant4'}[r.profile]||'CPU');}
+function samePRRevision(a,b){return !!a&&!!b&&a.pr===b.pr&&a.head_sha===b.head_sha&&a.base_sha===b.base_sha&&a.candidate_sha===b.candidate_sha;}
+const PR_ENGINES=['CPU','FLUKA','Geant4'];
+function prRevisionKey(r){return r?JSON.stringify([r.pr,r.base_sha,r.head_sha,r.candidate_sha]):'';}
+// Input order is newest first. Each component is an original paired measurement;
+// never pool timings across engines, machines, or different revision pairs.
+function benchmarkPRGroups(relevant){
+ const groups=new Map();
+ for(const run of relevant){
+  if(run.kind==='physics')continue;
+  const key=prRevisionKey(run);
+  if(!groups.has(key))groups.set(key,{...run,components:[],rows:[]});
+  const group=groups.get(key),engine=prRunLabel(run);
+  if(!group.components.some(x=>prRunLabel(x)===engine))group.components.push(run);
+ }
+ for(const group of groups.values()){
+  group.components.sort((a,b)=>PR_ENGINES.indexOf(prRunLabel(a))-PR_ENGINES.indexOf(prRunLabel(b)));
+  group.rows=group.components.flatMap(run=>run.rows.map(row=>({...row,engine:prRunLabel(run),sourceRun:run.run_id,sourceAttempt:run.attempt,sourceMachine:run.machine})));
+ }
+ return [...groups.values()];
+}
+function defaultPRSelection(relevant,benchmarkKey='',physicsKey=''){
+ const benchmarks=benchmarkPRGroups(relevant),physics=relevant.filter(r=>r.kind==='physics');
+ const latestCPU=relevant.find(r=>r.kind!=='physics'&&prRunLabel(r)==='CPU');
+ const benchmark=benchmarks.find(r=>prRevisionKey(r)===benchmarkKey)||benchmarks.find(r=>samePRRevision(r,latestCPU))||benchmarks[0];
+ const validation=physics.find(r=>prRunKey(r)===physicsKey)||physics.find(r=>samePRRevision(r,benchmark))||physics.find(r=>benchmark&&r.head_sha===benchmark.head_sha)||physics[0];
+ return {benchmark,validation};
+}
+function physicsPROverview(r){
+ const rows=r.rows,passed=rows.filter(x=>x.status==='PASSED').length;
+ const failed=rows.filter(x=>x.status==='FAILED'||x.status==='ERROR').length;
+ const skipped=rows.filter(x=>x.status==='SKIPPED').length;
+ const notRun=rows.length-passed-failed-skipped;
+ const complete=rows.length>0&&passed===rows.length&&r.conclusion==='success';
+ const status=complete?['All passed','good']:failed?['Physics failures','bad']:r.conclusion==='failure'&&notRun===0&&skipped===0?['Workflow failed','bad']:['Incomplete','warn'];
+ return {passed,failed,skipped,notRun,status};
+}
+function benchmarkPROverview(r){
+ const rows=r.rows,comparable=rows.filter(x=>Number.isFinite(x.delta));
+ const slow=comparable.filter(x=>x.delta>=10).length,fast=comparable.filter(x=>x.delta<=-10).length;
+ const flags=rows.filter(x=>x.pair?.status==='CHANGED'||x.scheduled?.status==='CHANGED').length;
+ const unverified=rows.filter(x=>!['OK','CHANGED'].includes(x.pair?.status)).length;
+ const worst=comparable.filter(x=>x.delta>0).reduce((a,b)=>!a||b.delta>a.delta?b:a,null);
+ const best=comparable.filter(x=>x.delta<0).reduce((a,b)=>!a||b.delta<a.delta?b:a,null);
+ const status=flags?['Physics flags','warn']:slow?[`${slow} slowdown${slow===1?'':'s'} ≥10%`,'warn']:!rows.length||comparable.length!==rows.length?['Incomplete timing comparison','warn']:['No slowdowns ≥10%','good'];
+ return {comparable:comparable.length,slow,fast,flags,unverified,worst,best,status};
+}
+function fillPRs(){
+ const select=$('prNumber'),old=select.value;
+ const numbers=unique(prRuns.map(r=>r.pr)).sort((a,b)=>b-a);
+ select.replaceChildren();
+ for(const n of numbers)option(select,String(n),`#${n} · ${prRuns.filter(r=>r.pr===n).length} run(s)`);
+ if(numbers.includes(Number(old)))select.value=old;
+ if(!numbers.length)option(select,'','No published PR runs');
+ select.disabled=!numbers.length;
+ fillPRRuns();
+}
+function fillPRRuns(){
+ const relevant=prRuns.filter(r=>String(r.pr)===$('prNumber').value).slice().reverse();
+ const benchmark=$('prRun'),physics=$('prPhysicsRun');
+ const selected=defaultPRSelection(relevant,benchmark.value,physics.value);
+ const groups=benchmarkPRGroups(relevant),validations=relevant.filter(r=>r.kind==='physics');
+ benchmark.replaceChildren();
+ for(const r of groups)option(benchmark,prRevisionKey(r),`${r.components.map(prRunLabel).join(' + ')} · head ${short(r.head_sha)} / base ${short(r.base_sha)} / merge ${short(r.candidate_sha)}`);
+ if(!groups.length)option(benchmark,'','No published benchmarks');
+ benchmark.disabled=!groups.length;benchmark.value=prRevisionKey(selected.benchmark);
+ physics.replaceChildren();
+ for(const r of validations)option(physics,prRunKey(r),`${prRunLabel(r)} · ${r.datetime} UTC · head ${short(r.head_sha)} / base ${short(r.base_sha)} · run ${r.run_id} / ${r.attempt}`);
+ if(!validations.length)option(physics,'','No published physics runs');
+ physics.disabled=!validations.length;physics.value=prRunKey(selected.validation);
+ $('prFilter').value='';
+ renderPR();
+}
+function selectedPRRun(id){
+ const relevant=prRuns.filter(r=>String(r.pr)===$('prNumber').value).slice().reverse();
+ return id==='prRun'?benchmarkPRGroups(relevant).find(r=>prRevisionKey(r)===$(id).value):relevant.find(r=>r.kind==='physics'&&prRunKey(r)===$(id).value);
+}
+function prLink(label,url){const a=elem('a',label);a.href=url;a.target='_blank';a.rel='noopener noreferrer';return a;}
+function prRevision(label,sha){
+ const line=elem('div',undefined,'pr-revision');line.append(elem('span',label));
+ const value=typeof sha==='string'&&/^[0-9a-f]{40}$/.test(sha)?prLink(short(sha),'https://github.com/xsuite/xcoll/commit/'+sha):elem('span',sha?short(sha):'—');
+ value.classList.add('mono');if(sha)value.title=sha;line.append(value);return line;
+}
+function prOverviewCard(title,run,status,metrics,notes=[]){
+ const card=elem('article',undefined,'pr-overview-card'),heading=elem('div',undefined,'pr-card-heading');
+ heading.append(elem('h3',title),elem('span',status[0],'pill '+status[1]));card.append(heading);
+ if(!run){card.append(elem('p','No published workflow run for this PR.','quiet'));return card;}
+ const grid=elem('div',undefined,'pr-metrics');
+ for(const [label,value,colour,detail] of metrics){const metric=elem('div',undefined,'pr-metric');metric.append(elem('span',label),elem('strong',value,colour||''));if(detail){metric.append(elem('small',nameShort(detail)));metric.title=detail;}grid.append(metric);}
+ card.append(grid);
+ for(const note of notes)card.append(elem('p',note,'pr-card-note'));
+ const revisions=elem('div',undefined,'pr-revisions');
+ for(const [label,sha] of [['Base',run.base_sha],['Head',run.head_sha],['Merge',run.candidate_sha],...(run.kind==='physics'?[['Reference',run.reference_sha],['Tools',run.tools_sha]]:[])])revisions.append(prRevision(label,sha));
+ card.append(revisions);
+ const footer=elem('div',undefined,'pr-card-footer');
+ if(run.components){
+  for(const component of run.components){const link=prLink(prRunLabel(component)+' workflow',`https://github.com/xsuite/xcoll/actions/runs/${component.run_id}`);link.title=component.datetime+' UTC · '+(component.machine||'unknown machine')+' · attempt '+component.attempt;footer.append(link);}
+ }else footer.append(prLink('Open workflow run',`https://github.com/xsuite/xcoll/actions/runs/${run.run_id}`),elem('span',run.datetime+' UTC'));
+ card.append(footer);
+ return card;
+}
+function renderPROverview(physics,benchmark){
+ const summary=$('prSummary'),notice=$('prRevisionNotice');summary.replaceChildren();
+ notice.hidden=!physics||!benchmark;
+ if(physics&&benchmark){const same=samePRRevision(physics,benchmark);notice.textContent=same?'Matching revisions: physics and all displayed benchmarks tested the same base, head, and merge.':'Different tested revisions: these runs do not describe the same base, head, and merge. Select matching runs for a direct combined assessment.';notice.classList.toggle('mismatch',!same);}
+ if(physics){
+  const s=physicsPROverview(physics),metrics=[['Passed',`${s.passed}/${physics.rows.length}`,'negative'],['Failed / errors',s.failed,s.failed?'positive':''],['Not run',s.notRun]];
+  if(s.skipped)metrics.push(['Skipped',s.skipped]);
+  const notes=physics.conclusion==='success'?[]:[`Workflow conclusion: ${physics.conclusion}. Helper tests also contribute to this conclusion.`];
+  summary.append(prOverviewCard('Everest physics',physics,s.status,metrics,notes));
+ }else summary.append(prOverviewCard('Everest physics',null,['No run',''],[]));
+ if(benchmark){
+  const s=benchmarkPROverview(benchmark);
+  const metrics=[['Comparable',`${s.comparable}/${benchmark.rows.length}`],['Slowdowns ≥10%',s.slow,s.slow?'positive':''],['Speed-ups ≥10%',s.fast,s.fast?'negative':''],['Physics flags',s.flags,s.flags?'positive':''],['Largest slowdown',s.worst?fmtPct(s.worst.delta):'—',s.worst?'positive':'',s.worst?`${s.worst.engine} · ${nameShort(s.worst.name)}`:undefined],['Largest speed-up',s.best?fmtPct(s.best.delta):'—',s.best?'negative':'',s.best?`${s.best.engine} · ${nameShort(s.best.name)}`:undefined]];
+  const available=benchmark.components.map(prRunLabel),missing=PR_ENGINES.filter(x=>!available.includes(x));
+  const notes=[`Included: ${benchmark.components.map(x=>prRunLabel(x)+' ('+x.rows.length+')').join(', ')}.`+(missing.length?` Not published for this revision: ${missing.join(', ')}.`:''),`${s.unverified} paired physics comparison(s) without a verified result. Flags include paired and scheduled comparisons.`];
+  summary.append(prOverviewCard('Benchmarks',benchmark,s.status,metrics,notes));
+ }else summary.append(prOverviewCard('Benchmarks',null,['No run',''],[]));
+}
+function renderPRPhysics(r){
+ const meta=$('prPhysicsMeta'),body=$('prPhysicsResults');body.replaceChildren();meta.textContent='';
+ if(!r){meta.textContent='No Everest validation published for this PR.';return;}
+ meta.textContent=r.conclusion.toUpperCase()+' · '+r.datetime+' UTC · base '+short(r.base_sha)+' · merge '+short(r.candidate_sha)+' · reference '+short(r.reference_sha)+(r.tools_sha?' · tools '+short(r.tools_sha):'')+' · '+r.rows.filter(x=>x.status==='PASSED').length+'/'+r.rows.length+' passed';
+ const link=elem('a','Open physics workflow');link.href='https://github.com/xsuite/xcoll/actions/runs/'+r.run_id;link.target='_blank';link.rel='noopener noreferrer';body.append(link);
+ const table=elem('table'),head=elem('thead'),hr=elem('tr');for(const label of ['Case','Status','Duration','Details'])hr.append(elem('th',label));head.append(hr);table.append(head);
+ const tbody=elem('tbody');for(const row of r.rows){const tr=elem('tr'),cell=elem('td',row.details||'');if(row.checks?.length){const d=elem('details'),summary=elem('summary',row.checks.length+' screening checks'),pre=elem('pre',row.checks.map(c=>c.label+': '+(c.value??'non-finite')+' / limit '+c.limit+' · '+c.status).join('\n'));pre.style.cssText='white-space:pre-wrap;font-size:11px';d.append(summary,pre);cell.append(d);}tr.append(elem('td',row.name),elem('td',row.status),elem('td',row.seconds==null?'—':row.seconds.toFixed(2)+' s'),cell);tbody.append(tr);}table.append(tbody);const scroll=elem('div',undefined,'table-scroll');scroll.append(table);body.append(scroll);
+}
+function renderPR(){
+ const physics=selectedPRRun('prPhysicsRun'),r=selectedPRRun('prRun'),selected=r||physics;
+ const meta=$('prMetadata');meta.replaceChildren();
+ if(selected)meta.append(prLink('PR #'+selected.pr,`https://github.com/xsuite/xcoll/pull/${selected.pr}`),document.createTextNode(' · '+selected.branch));
+ else meta.textContent='No completed PR comparisons have been published yet.';
+ renderPROverview(physics,r);
+ renderPRPhysics(physics);
+ renderPRBenchmarks(r);
+}
+function renderPRBenchmarks(r=selectedPRRun('prRun')){
+ const meta=$('prBenchmarkMeta'),bars=$('prBars'),table=$('prTable');
+ for(const x of [meta,bars,table])x.replaceChildren();
+ if(!r){meta.textContent='No paired benchmark run published for this PR.';return;}
+ for(const run of r.components){
+  const line=elem('span');line.style.display='block';
+  line.append(prLink(prRunLabel(run)+' workflow',`https://github.com/xsuite/xcoll/actions/runs/${run.run_id}`),document.createTextNode(` · ${run.datetime} UTC · attempt ${run.attempt} · ${run.machine||'unknown machine'}`));
+  if(run.scheduled_reference){const ref=elem('span',' · Scheduled physics reference SHA256: '+run.scheduled_reference);line.append(ref);}
+  meta.append(line);
+ }
+ const query=$('prFilter').value.trim().toLowerCase();
+ const rows=r.rows.filter(x=>(x.engine+' '+x.name).toLowerCase().includes(query));
+ const comparable=rows.filter(x=>Number.isFinite(x.delta));
+ const sorted=rows.slice().sort((a,b)=>(b.delta??-Infinity)-(a.delta??-Infinity));
+ const max=Math.max(10,...comparable.map(x=>Math.abs(x.delta)));
+ for(const row of sorted.slice(0,30)){
+  if(!Number.isFinite(row.delta))continue;
+  const line=elem('div',undefined,'pr-bar-row');line.style.cssText='display:grid;grid-template-columns:minmax(160px,1fr) 3fr 75px;gap:12px;align-items:center;margin-bottom:7px;font-size:11px';
+  const name=elem('div',row.engine+' · '+nameShort(row.name));name.title=row.engine+' · '+row.name;
+  const slot=elem('div');slot.style.cssText='position:relative;background:#f4f6fa;height:13px;border-radius:3px';
+  const center=elem('div');center.style.cssText='position:absolute;left:50%;top:0;height:100%;border-left:1px solid #8c9bb0';slot.append(center);
+  const bar=elem('div');const extent=50*Math.abs(row.delta)/max;
+  bar.style.cssText=`position:absolute;top:1px;height:11px;border-radius:3px;left:${row.delta<0?50-extent:50}%;width:${extent}%;background:${row.delta<0?'#65b5a5':'#e4a28b'}`;
+  slot.append(bar);line.append(name,slot,elem('div',fmtPct(row.delta),'mono'));bars.append(line);
+ }
+ if(!comparable.length)bars.append(elem('div','No comparable timing measurements match the filter.','empty'));
+ for(const row of sorted){
+  const tr=elem('tr',undefined,'clickable');
+  tr.append(elem('td',row.engine,'mini'),elem('td',row.name,'name'),elem('td',secs(row.base),'mono'),elem('td',secs(row.candidate),'mono'),
+    elem('td',fmtPct(row.delta),'mono '+(row.delta>3?'positive':row.delta< -3?'negative':'')),
+    elem('td',row.timing_status,'mini'),elem('td',row.pair?.status||'NOT_CHECKED','mini'),
+    elem('td',row.scheduled?.status||'NOT_CHECKED','mini'));
+  tr.onclick=()=>{
+   const sibling=tr.nextElementSibling;
+   if(sibling?.classList.contains('pr-expand')){sibling.remove();return;}
+   const detail=elem('tr',undefined,'pr-expand'),td=elem('td');td.colSpan=8;
+   const pre=elem('pre',JSON.stringify({source:{engine:row.engine,run_id:row.sourceRun,attempt:row.sourceAttempt,machine:row.sourceMachine},main:{median:row.base,stddev:row.base_stddev,workload:row.base_workload,observables:row.base_observables},
+    candidate:{median:row.candidate,stddev:row.candidate_stddev,workload:row.candidate_workload,observables:row.candidate_observables},
+    physics_vs_main:row.pair,physics_vs_scheduled:row.scheduled},null,2));
+   pre.style.cssText='white-space:pre-wrap;word-break:break-word;font-size:11px;line-height:1.5;max-height:380px;overflow:auto';
+   td.append(pre);detail.append(td);tr.after(detail);
+  };
+  table.append(tr);
+ }
+}
+function changeMode(mode){state.mode=mode;const history=mode==='history',compare=mode==='compare';$('historyPanel').hidden=!history;$('comparePanel').hidden=!compare;$('prPanel').hidden=mode!=='pr';$('historyMode').classList.toggle('active',history);$('compareMode').classList.toggle('active',compare);$('prMode').classList.toggle('active',mode==='pr');if(history)renderHistory();else if(compare)compareSets();else renderPR();}
+function init(){if(!runs.length){$('historyPanel').textContent='No benchmark history available';return;}$('lastUpdated').textContent='Latest record · '+runs.at(-1).datetime.slice(0,19)+' UTC';selectBranch('branch','main');for(const side of ['base','cand']){selectBranch(side+'Branch',side==='base'?'main':(unique(runs.map(r=>r.branch)).filter(b=>b!=='main').at(-1)||'main'));fillRevision(side);$(side+'Branch').onchange=()=>{fillRevision(side);compareSets();};for(const key of ['Revision','From','To'])$(side+key).addEventListener('input',compareSets);}for(const id of ['branch','dateFrom','dateTo','search','heatReference'])$(id).addEventListener('input',()=>{state.selected=null;state.trend=false;renderHistory();});$('compareSearch').oninput=compareSets;$('historyMode').onclick=()=>changeMode('history');$('compareMode').onclick=()=>changeMode('compare');$('prMode').onclick=()=>changeMode('pr');$('prNumber').onchange=fillPRRuns;$('prRun').onchange=renderPR;$('prPhysicsRun').onchange=renderPR;$('prFilter').oninput=()=>renderPRBenchmarks();$('overviewBtn').onclick=()=>{state.selected=null;state.trend=false;renderHistory();};$('trendBtn').onclick=()=>{state.selected=state.selected||allNames(historyRuns(),$('search').value)[0]||null;state.trend=true;renderHistory();};$('backButton').onclick=()=>{state.selected=null;state.trend=false;renderHistory();};fillPRs();renderHistory();}
+// Each new heatmap or trend starts at the most recent (rightmost) run.
+// Observe only direct chart replacements: manual horizontal scrolling must
+// remain under the user's control until the chart is re-rendered.
+function initialiseTimelineScroll() {
+ const area=$('timeline');
+ const alignRight=()=>{area.scrollLeft=area.scrollWidth;};
+ new MutationObserver(()=>requestAnimationFrame(alignRight)).observe(area,{childList:true});
+ alignRight();
+}
+init();
+initialiseTimelineScroll();
+</script></body></html>

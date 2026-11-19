@@ -8,6 +8,9 @@ import shutil
 from pathlib import Path
 from _common_api import check_skip
 
+import xcoll as xc
+
+
 @pytest.fixture(scope="session")
 def running_with_xdist(worker_id):
     return worker_id != "master"
@@ -22,6 +25,7 @@ def pytest_runtest_setup(item):
 
 
 def pytest_collection_modifyitems(config, items):
+    # Only change ordering and collection when running under xdist
     running_xdist = hasattr(config, "workerinput") or config.getoption("-n") not in (None, 0, 1)
     if not running_xdist:
         return
@@ -29,6 +33,23 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if item.get_closest_marker("serial"):
             item.add_marker(pytest.mark.skip("Serial test cannot run under xdist"))
+
+    # Stable sort: long tests first, everything else keeps its original order
+    items.sort(
+        key=lambda item: item.get_closest_marker("longtest") is None
+    )
+
+
+@pytest.fixture(autouse=True)
+def reset_engines():
+    for wrapper in (xc.fluka, xc.geant4):
+        if wrapper._engine is not None:
+            wrapper._engine.reset(clean=True)
+    yield
+    for wrapper in (xc.fluka, xc.geant4):
+        if wrapper._engine is not None:
+            wrapper._engine.reset(clean=True)
+
 
 @pytest.fixture
 def register_cleanup():

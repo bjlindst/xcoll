@@ -34,7 +34,7 @@ line = env[f'lhcb{beam}']
 
 # Initialise colldb
 colldb = xc.CollimatorDatabase.from_yaml(path_in / 'colldbs' / f'lhc_run3_crystals.yaml',
-                                               beam=beam, ignore_crystals=False)
+                                         beam=beam, ignore_crystals=False)
 
 
 # Install collimators into line
@@ -57,23 +57,24 @@ line.xcoll.collimators.align_to_beam_divergence()
 
 # Connect to FLUKA
 xc.fluka.engine.particle_ref = particle_ref
-xc.fluka.engine.capacity = capacity
-xc.fluka.engine.relative_capacity = relative_capacity
+xc.fluka.engine.minimum_free_length_fortran_array = relative_capacity
+xc.fluka.engine.relative_length_fortran_array = relative_capacity
 xc.fluka.engine.seed = 5656565
-xc.fluka.engine.start(line=line, capacity=xc.fluka.engine.capacity, cwd='run_fluka_temp', clean=False, verbose=True, return_ions=True)
+xc.fluka.engine.start(line=line, cwd='run_fluka_temp', clean=False, verbose=True, return_ions=True)
 
 
 # # Generate initial pencil distribution on crystal
-# part = line[tcp].generate_pencil(num_particles)
+# part = line.xcoll.collimators.generate_pencil(tcp, num_particles)
 # Generate initial halo
 x_norm, px_norm, _, _ = xp.generate_2D_uniform_circular_sector(r_range=(5, 5.04), num_particles=num_particles)
 y_norm  = np.random.normal(scale=0.01, size=num_particles)
 py_norm = np.random.normal(scale=0.01, size=num_particles)
 part = line.build_particles(
             x_norm=x_norm, px_norm=px_norm, y_norm=y_norm, py_norm=py_norm,
-            nemitt_x=line[tcpc].nemitt_x, nemitt_y=line[tcpc].nemitt_y,
+            nemitt_x=line[tcpc].reference_optics.nemitt_x,
+            nemitt_y=line[tcpc].reference_optics.nemitt_y,
             at_element=tcpc, particle_ref=xc.fluka.engine.particle_ref,
-            _capacity=xc.fluka.engine.capacity)
+            _capacity=capacity)
 
 
 # Move the line to an OpenMP context to be able to use all cores
@@ -93,6 +94,7 @@ print(f"Done tracking in {line.time_last_track:.1f}s.")
 line.discard_tracker()
 line.build_tracker(_context=xo.ContextCpu())
 
+
 # Save loss map to json
 lm_time = time.time()
 line_is_reversed = True if f'{beam}' == '2' else False
@@ -106,7 +108,7 @@ print(ThisLM.summary)
 
 
 # Stop the FLUKA connection  (this should be after creating the loss map to get the correct particle_ref)
-xc.fluka.engine.stop(clean=False)
+xc.fluka.engine.stop(clean=True)
 
 
 print(f"Total calculation time {time.time()-start_time}s")

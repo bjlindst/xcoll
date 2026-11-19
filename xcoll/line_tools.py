@@ -6,11 +6,13 @@
 import numpy as np
 from warnings import warn
 from numbers import Number
+from collections import Counter
 
 import xtrack as xt
 
 from .beam_elements import (element_classes, collimator_classes, block_classes,
                             crystal_classes)
+from .optics import _UNSET, _validate_reference_emittance
 
 
 def _iterable(obj):
@@ -55,6 +57,22 @@ class XcollLineAPI:
             Xcoll collimator API bound to this line.
         """
         return self._collimators
+
+    @property
+    def beamgas(self):
+        """
+        Beam-gas scattering simulation of the line.
+
+        Returns
+        -------
+        beamgas : xcoll.BeamGasGenerator
+            Generator bound to the line, to install and configure the
+            beam-gas markers, generate the scattered particles and analyse
+            them.
+        """
+        from .beamgas.generator import BeamGasGenerator
+
+        return BeamGasGenerator(self.line)
 
 
 class XcollLineAccessor:
@@ -158,14 +176,7 @@ class XcollScatteringAPI(XcollLineAccessor):
 
     @property
     def names(self):
-        # This makes sure the accessor can access the names of the
-        # collimators dynamically
-        tt = self.line.get_table()
-        names = []
-        for cc in element_classes:
-            ttcc = tt.rows.match(element_type=cc.__name__)
-            names += list(ttcc.name)
-        return names
+        return _element_names_of_type(self.line, element_classes)
 
     def enable(self):
         if len(self) == 0:
@@ -174,13 +185,13 @@ class XcollScatteringAPI(XcollLineAccessor):
             nemitt_x = None
             nemitt_y = None
             for el in self:
-                if hasattr(el, 'optics') and el.optics is not None:
+                if hasattr(el, 'optics_ready') and el.optics_ready():
                     if nemitt_x is None:
-                        nemitt_x = el.nemitt_x
+                        nemitt_x = el.reference_optics.nemitt_x
                     if nemitt_y is None:
-                        nemitt_y = el.nemitt_y
-                    if not np.isclose(el.nemitt_x, nemitt_x) \
-                    or not np.isclose(el.nemitt_y, nemitt_y):
+                        nemitt_y = el.reference_optics.nemitt_y
+                    if not np.isclose(el.reference_optics.nemitt_x, nemitt_x) \
+                    or not np.isclose(el.reference_optics.nemitt_y, nemitt_y):
                         raise ValueError("Not all collimators have the same "
                                          "emittance. This is not supported.")
                 if hasattr(el, 'enable_scattering'):
@@ -217,43 +228,52 @@ class XcollCollimatorAPI(XcollLineAccessor):
 
     @property
     def names(self):
-        # This makes sure the accessor can access the names of the
-        # collimators dynamically
-        tt = self.line.get_table()
-        names = []
-        for cc in collimator_classes:
-            ttcc = tt.rows.match(element_type=cc.__name__)
-            names += list(ttcc.name)
-        return names
+        return _element_names_of_type(self.line, collimator_classes)
 
     @property
     def families(self):
         families = {}
-        try:
-            prop_families = self.family
-        except AttributeError:
-            return families
-        else:
-            for name in self.names:
-                if name in prop_families:
-                    if prop_families[name] not in families:
-                        families[prop_families[name]] = []
-                    families[prop_families[name]].append(name)
-                else:
-                    if 'no family' not in families:
-                        families['no family'] = []
-                    families['no family'].append(name)
-            return families
+        missing = object()
+        has_family = False
+        for name in self.names:
+            family = getattr(self.line.get(name), 'family', missing)
+            if family is missing:
+                family = 'no family'
+            else:
+                has_family = True
+            families.setdefault(family, []).append(name)
+        return families if has_family else {}
 
     def __getitem__(self, name):
         # We can getitem by name or family, so we overwrite the super method
-        if name in self.families:
-            return XcollLineAccessor(line=self.line, names=self.families[name])
+        families = self.families
+        if name in families:
+            return XcollLineAccessor(line=self.line, names=families[name])
         elif name in self.names:
             return self.line[name]
         else:
             raise ValueError(f"Neither family nor collimator `{name}` found in"
                              f" line!")
+
+    def generate_pencil(self, name, num_particles, *, side='+-', pencil_spread=1e-6,
+                        impact_parameter=0, sigma_z=7.61e-2, twiss=None, longitudinal=None,
+                        longitudinal_betatron_cut=None, tw=None, **kwargs):
+        """Generate a pencil beam on the named collimator or crystal."""
+        from .initial_distribution import generate_pencil_on_collimator
+        return generate_pencil_on_collimator(
+            line=self.line, name=name, num_particles=num_particles, side=side,
+            pencil_spread=pencil_spread, impact_parameter=impact_parameter,
+            sigma_z=sigma_z, twiss=twiss, longitudinal=longitudinal,
+            longitudinal_betatron_cut=longitudinal_betatron_cut, tw=tw, **kwargs)
+
+    def generate_delta(self, name, *, plane, position_mm, nemitt_x, nemitt_y,
+                       betatron_cut=0, match_at_front=True, twiss=None):
+        """Generate momentum offsets from dispersion at the named collimator."""
+        from .initial_distribution import generate_delta_from_dispersion
+        return generate_delta_from_dispersion(
+            line=self.line, at_element=name, plane=plane, position_mm=position_mm,
+            nemitt_x=nemitt_x, nemitt_y=nemitt_y, betatron_cut=betatron_cut,
+            match_at_front=match_at_front, twiss=twiss)
 
     def open(self, names=None):
         if names is None:
@@ -286,8 +306,16 @@ class XcollCollimatorAPI(XcollLineAccessor):
             elements = [elements]
         if not _iterable(at):
             at = [at for _ in range(len(names))]
-        apertures = [apertures for _ in range(len(names))]  # TODO: this should be done smarter! What if we want to provide a different aperture for each element?
-        # names = np.array(names)
+        if not _iterable(apertures) or len(apertures) != len(names):
+            # A single aperture spec (None, an aperture name, a single
+            # aperture object, or an [upstream, downstream] pair) is applied
+            # to every element. Only when `apertures` already provides
+            # exactly one entry per name is it used as a genuine per-element
+            # list (one aperture spec per collimator). Each of those entries
+            # can in turn be a single aperture spec or its own
+            # [upstream, downstream] pair, e.g. for 3 collimators:
+            #     apertures = [ap1, [ap2_up, ap2_down], 'ap3_name']
+            apertures = [apertures for _ in range(len(names))]
         if len(elements) != len(names):
             raise ValueError("Length of `elements` does not match length of "
                              "`names`.")
@@ -352,67 +380,169 @@ class XcollCollimatorAPI(XcollLineAccessor):
                 raise ValueError(f"Position of {name} too close to end of "
                                  f"line. Please cycle.")
 
+        # Identify collimators that can replace existing elements inplace
+        direct_replacements = set()
+        occurrences = Counter(self.line.element_names)
+        drift_like_classes = (xt.Drift, xt.DriftExact, xt.Device)
+        for name, el, s1 in zip(names, elements, s_start):
+            if occurrences[name] != 1:
+                continue
+            old = self.line.get(name)
+            if not isinstance(old, drift_like_classes):
+                continue
+            idx = tt.rows.get_index(name)
+            old_length = tt.s_end[idx] - tt.s_start[idx]
+            if not np.isclose(old_length, el.length, atol=s_tol, rtol=0):
+                continue
+            if not np.isclose(tt.s_start[idx], s1, atol=s_tol, rtol=0):
+                continue
+            direct_replacements.add(name)
+
         # Look for apertures
-        aper_upstream   = []
+        aper_upstream = []
         aper_downstream = []
+        if need_apertures:
+            aperture_table = (
+                tt.rows.match('Limit.*', 'element_type')
+                if any(aper is None for aper in apertures)
+                else None
+            )
         for s1, s2, name, aper in zip(s_start, s_end, names, apertures):
-            if not need_apertures:
-                aper_upstream.append(None)
-                aper_downstream.append(None)
+            if need_apertures:
+                aper1, aper2 = self.find_aperture(
+                    name, s_start=s1, s_end=s2,
+                    aperture=aper, aperture_table=aperture_table,
+                    s_tol=s_tol
+                )
             else:
-                aper1, aper2 = self.find_aperture(name, s_start=s1, s_end=s2,
-                                                  aperture=aper, table=tt,
-                                                  s_tol=s_tol)
-                aper_upstream.append(aper1)
-                aper_downstream.append(aper2)
+                aper1 = aper2 = None
+            aper_upstream.append(aper1)
+            aper_downstream.append(aper2)
 
         # Remove elements at location of collimator (by changing them
         # into markers) and add pointers to line and names to elements
         to_remove = []
         for s1, s2, name, el in zip(s_start, s_end, names, elements):
-            self.prepare_space(name, s_start=s1, s_end=s2, table=tt,
-                               s_tol=s_tol, to_remove=to_remove)
+            if name not in direct_replacements:
+                self.prepare_space(
+                    name, s_start=s1, s_end=s2, table=tt, s_tol=s_tol,
+                    to_remove=to_remove
+                )
             el._line = self.line
             el._name = name
 
         # Install
+        env = self.line.env
         insertions = []
         to_delete = []
-        env = self.line.env
         for nn, ee, ss in zip(names, elements, s_start):
+            if nn in direct_replacements:
+                # Only the fallback elements require normal insertion
+                continue
             if nn in env.elements:
-                # remove placeholders with the same name
                 to_remove.append(nn)
-                to_delete.append(nn) # only delete original elements/markers
+                to_delete.append(nn)
             insertions.append(env.place(nn, at=ss, anchor='start'))
 
-        if len(to_remove) > 0:
-            # replaces it with a drift if needed
-            self.line.remove(to_remove, s_tol=s_tol)
+        # We are modifying the line, even if no insert/remove is needed
+        self.line._method_incompatible_with_compose()
+        self.line.discard_tracker()
 
-        # remove old elements/markers from environment (after placing new
-        # ones to avoid issues with names)
+        if to_remove:
+            # Replaces it with a drift if needed
+            self.line.remove(list(dict.fromkeys(to_remove)), s_tol=s_tol)
+
+        # Remove the old placeholders for fallback installations
         for nn in to_delete:
             del env.elements[nn]
 
-        # Add new elements to environment
+        # Register fallback collimators
         for nn, ee in zip(names, elements):
-            env.elements[nn] = ee
+            if nn not in direct_replacements:
+                env.elements[nn] = ee
 
-        # Apertures
+        # Insert only collimators requiring geometric changes
+        if insertions:
+            self.line.insert(insertions, s_tol=s_tol)
+
+        # Directly replace existing drift-like placeholders
+        for nn, ee in zip(names, elements):
+            if nn in direct_replacements:
+                env._element_dict[nn] = ee
+
+        # Register an aperture, reusing its name where possible.
+        element_names = self.line.element_names
+        used_names = set(element_names)
+        def register_aperture(name, aperture):
+            if name in env.elements:
+                if env.get(name) is aperture and name not in used_names:
+                    # The aperture was removed from the line, but is still
+                    # registered in the environment. Reuse it directly.
+                    used_names.add(name)
+                    return name
+                # Genuine name collision: find an unused name.
+                base = name
+                idx = 1
+                while name in env or name in used_names:
+                    name = f'{base}_{idx}'
+                    idx += 1
+            env.elements[name] = aperture
+            used_names.add(name)
+            return name
+
+        # Add apertures only where not already present
         if need_apertures:
-            for s1, name, aper1, aper2 in zip(s_start, names, aper_upstream,
-                                              aper_downstream):
-                nn1 = f'{name}_aper_upstream'
-                nn2 = f'{name}_aper_downstream'
-                env.elements[nn1] = aper1
-                env.elements[nn2] = aper2
-                insertions.append(env.place(nn1, at=name+'@start'))
-                insertions.append(env.place(nn2, at=name+'@end'))
-        self.line.insert(insertions, s_tol=s_tol)
+            name_set = set(names)
+            name_to_idx = {
+                nn: ii for ii, nn in enumerate(element_names)
+                if nn in name_set
+            }
+            aperture_names = {}
+            for name, spec, aper1, aper2 in zip(
+                names, apertures, aper_upstream, aper_downstream
+            ):
+                # The fallback insertion may have changed the neighbours
+                idx = name_to_idx[name]
+                reuse = spec is None
+                has_upstream = (
+                    reuse
+                    and idx > 0
+                    and xt.line._is_aperture(
+                        self.line.get(element_names[idx - 1]), self.line
+                    )
+                )
+                has_downstream = (
+                    reuse
+                    and idx < len(element_names) - 1
+                    and xt.line._is_aperture(
+                        self.line.get(element_names[idx + 1]), self.line
+                    )
+                )
+                nn1 = None
+                nn2 = None
+                if not has_upstream:
+                    nn1 = register_aperture(f'{name}/aper_start', aper1)
+                if not has_downstream:
+                    nn2 = register_aperture(f'{name}/aper_end', aper2)
+                if nn1 is not None or nn2 is not None:
+                    aperture_names[name] = (nn1, nn2)
+            # Only reconstruct the sequence if new apertures are needed
+            if aperture_names:
+                new_names = []
+                for nn in element_names:
+                    if nn in aperture_names:
+                        upstream, downstream = aperture_names[nn]
+                        if upstream is not None:
+                            new_names.append(upstream)
+                        new_names.append(nn)
+                        if downstream is not None:
+                            new_names.append(downstream)
+                    else:
+                        new_names.append(nn)
+                element_names[:] = new_names
 
-    def find_aperture(self, name, *, s_start, s_end, aperture=None, table=None,
-                     s_tol=1.e-6):
+    def find_aperture(self, name, *, s_start, s_end, aperture=None,
+                      table=None, aperture_table=None, s_tol=1.e-6):
         if aperture is not None:
             if isinstance(aperture, str):
                 try:
@@ -452,90 +582,205 @@ class XcollCollimatorAPI(XcollLineAccessor):
             if not xt.line._is_aperture(aper2, self.line):
                 raise ValueError(f"Not a valid aperture: {aper2}")
             return aper1, aper2
+
         else:
-            if table is None:
-                table = self.line.get_table()
-            # We look for apertures, prioritising the ones closest to the
-            # centre of the collimator, and from there (if absent),
-            # searching towards the upstream and downstream side.
-            s_centre = (s_start + s_end)/2
-            # Upstream aperture
-            tt = table.rows[s_start-s_tol:s_centre+s_tol:'s']
-            tt_aper = tt.rows.match('Limit.*', 'element_type')
-            if len(tt_aper.name) == 0:
-                aper1 = None
-            else:
-                aper_name = tt_aper.name[-1]
+            if aperture_table is None:
+                if table is None:
+                    table = self.line.get_table()
+                aperture_table = table.rows.match('Limit.*', 'element_type')
+            s = aperture_table.s
+            s_centre = (s_start + s_end) / 2
+            # Upstream aperture: last aperture between start and centre
+            i0 = np.searchsorted(s, s_start - s_tol, side='left')
+            i1 = np.searchsorted(s, s_centre + s_tol, side='right')
+            aper1 = None
+            if i0 < i1:
+                idx = i1 - 1
+                aper_name = aperture_table.name[idx]
                 aper1 = self.line.get(aper_name)
                 if aper1.transformations_active:
-                    s_aper = tt.rows[aper_name].s_start[0]
+                    s_aper = aperture_table.s_start[idx]
                     if not np.isclose(s_aper, s_start, atol=s_tol):
                         print(f"Warning: Using aperture {aper_name} upstream "
-                              f"of {name}, but transformations are present. "
-                              f"Proceed with caution.")
-            # Downstream aperture
-            tt = table.rows[s_centre-s_tol:s_end+s_tol:'s']
-            tt_aper = tt.rows.match('Limit.*', 'element_type')
-            if len(tt_aper.name) == 0:
-                aper2 = None
-            else:
-                aper_name = tt_aper.name[0]
+                            f"of {name}, but transformations are present. "
+                            f"Proceed with caution.")
+            # Downstream aperture: first aperture between centre and end
+            i0 = np.searchsorted(s, s_centre - s_tol, side='left')
+            i1 = np.searchsorted(s, s_end + s_tol, side='right')
+            aper2 = None
+            if i0 < i1:
+                idx = i0
+                aper_name = aperture_table.name[idx]
                 aper2 = self.line.get(aper_name)
                 if aper2.transformations_active:
-                    s_aper = tt.rows[aper_name].s_end[0]
+                    s_aper = aperture_table.s_end[idx]
                     if not np.isclose(s_aper, s_end, atol=s_tol):
-                        print(f"Warning: Using aperture {aper_name} downstream"
-                              f" of {name}, but transformations are present. "
-                              f"Proceed with caution.")
+                        print(f"Warning: Using aperture {aper_name} downstream "
+                            f"of {name}, but transformations are present. "
+                            f"Proceed with caution.")
+            # Fallback if only one aperture was found
             if aper1 is None and aper2 is not None:
                 aper1 = aper2
             elif aper2 is None and aper1 is not None:
                 aper2 = aper1
             elif aper1 is None and aper2 is None:
-                raise ValueError(f"No aperture found for {name}! Please "
-                                 f"provide one.")
+                raise ValueError(f"No aperture found for {name}! "
+                                f"Please provide one.")
             return aper1, aper2
 
     def prepare_space(self, name, *, s_start, s_end, table=None,
-                      s_tol=1.e-6, to_remove=[]):
+                      s_tol=1.e-6, to_remove=None):
         if table is None:
             table = self.line.get_table()
-        tt = table.rows[s_start-s_tol:s_end+s_tol:'s']
-        for el_name, el_type in zip(tt.name[:-1], tt.element_type[:-1]):
-            if el_type == 'Marker' or el_type.startswith('Drift'):
+        if to_remove is None:
+            to_remove = []
+        # Find the relevant rows without constructing a new table
+        s = table.s
+        i0 = np.searchsorted(s, s_start - s_tol, side='left')
+        i1 = np.searchsorted(s, s_end + s_tol, side='right')
+        # Preserve the original exclusion of the final selected row
+        i1 = max(i0, i1 - 1)
+        for el_name, el_type in zip(table.name[i0:i1], table.element_type[i0:i1]):
+            if (el_type in ('Marker', 'Device', 'ThickSliceDevice')
+                or el_type.startswith('Drift')):
                 continue
             if not el_type.startswith('Limit'):
                 print(f"Warning: Removed active element {el_name} "
-                    + f"at location inside collimator {name}!")
+                    f"at location inside collimator {name}!")
             to_remove.append(el_name)
         return to_remove
 
-    def get_optics_at(self, names, *, twiss=None):
+    def get_optics_at(self, names=None, *, positions=None, twiss=None):
+        """Get optics at the requested positions for one or more collimators.
+
+        Positions are 'upstream', 'centre', 'downstream', or distances in
+        metres from the entrance (inside every selected collimator).
+        Returns a combined Table with absolute s and local s_rel, indexed by
+        collimator name. Interior rows contain nominal linear drift optics.
+        If positions is omitted, return the historical boundary-table pair.
+        """
+        from .optics import _get_optics_at_positions
+        if names is None:
+            names = self.names
+        elif not _iterable(names):
+            names = [names]
+        names = list(names)
         if twiss is None:
             twiss = self.line.twiss()
-        if not _iterable(names):
+        if positions is None:
+            coll_entry_indices = twiss.rows.indices[names]
+            tw_entry = twiss.rows[coll_entry_indices]
+            tw_exit = twiss.rows[coll_entry_indices+1]
+            tw_exit.name = tw_entry.name
+            return tw_entry, tw_exit
+        elements = [self.line.get(name) for name in names]
+        if any(not isinstance(el, collimator_classes) for el in elements):
+            raise ValueError("Need to provide valid collimator names.")
+        if any(not el.behaves_like_drift for el in elements):
+            raise NotImplementedError("Interior optics require drift-like collimators.")
+        lengths = [el.length for el in elements]
+        return _get_optics_at_positions(twiss, names, lengths, positions)
+
+    @property
+    def reference_optics(self):
+        """Combined snapshot of all currently assigned reference optics."""
+        from .optics import _combine_reference_optics
+        tables = [(name, coll.reference_optics) for name, coll in self.items()
+                  if coll.reference_optics is not None]
+        return _combine_reference_optics(tables)
+
+    def set_reference_emittance(self, *, nemitt_x=_UNSET, nemitt_y=_UNSET, names=None):
+        """Set reference emittances without calculating Twiss.
+
+        Omitted planes remain unchanged; an explicit None clears a plane.
+        """
+        if nemitt_x is _UNSET and nemitt_y is _UNSET:
+            return
+        if names is None:
+            names = self.names
+        elif not _iterable(names):
             names = [names]
-        coll_entry_indices = twiss.rows.indices[names]
-        tw_entry = twiss.rows[coll_entry_indices]
-        tw_exit = twiss.rows[coll_entry_indices+1]
-        tw_exit.name = tw_entry.name
-        return tw_entry, tw_exit
+        collimators = [self.line.get(name) for name in names]
+        if any(not isinstance(coll, collimator_classes) for coll in collimators):
+            raise ValueError("Need to provide valid collimator names.")
+        # Validate both planes before modifying any collimator.
+        if nemitt_x is not _UNSET:
+            nemitt_x = _validate_reference_emittance(nemitt_x, 'x')
+        if nemitt_y is not _UNSET:
+            nemitt_y = _validate_reference_emittance(nemitt_y, 'y')
+        for coll in collimators:
+            coll.set_reference_emittance(nemitt_x=nemitt_x, nemitt_y=nemitt_y)
 
-    def assign_optics(self, *, nemitt_x=None, nemitt_y=None, twiss=None):
-        tw_upstream, tw_downstream = self.get_optics_at(self.names, twiss=twiss)
-        beta_gamma_rel = self.line.particle_ref._xobject.gamma0[0]*self.line.particle_ref._xobject.beta0[0]
-        for name, coll in self.items():
-            coll.assign_optics(name=name, nemitt_x=nemitt_x, nemitt_y=nemitt_y, twiss_upstream=tw_upstream,
-                               twiss_downstream=tw_downstream, beta_gamma_rel=beta_gamma_rel)
+    def assign_optics(self, *, nemitt_x=None, nemitt_y=None, twiss=None, names=None,
+                      positions=None, reference_optics=None):
+        """Assign optics to all collimators, or to the specified name(s).
 
-    def align_to_beam_divergence(self):
-        tt = self.line.get_table()
-        crystal_names = []
-        for cc in crystal_classes:
-            ttcc = tt.rows.match(element_type=cc.__name__)
-            crystal_names += list(ttcc.name)
-        crystals = [self.line.get(nn) for nn in crystal_names]
+        By default store the upstream, centre and downstream optics.
+        Additional positions can be specified as local distances in metres.
+        Upstream and downstream positions are required for jaw settings.
+        Alternatively, supply an already prepared reference_optics table;
+        its metadata is used unless explicit emittances are provided.
+        """
+        if reference_optics is not None and (twiss is not None or positions is not None):
+            raise ValueError("Provide either reference_optics or twiss/positions.")
+        if names is None:
+            names = (self.names if reference_optics is None
+                     else list(dict.fromkeys(reference_optics.name)))
+        elif not _iterable(names):
+            names = [names]
+        names = list(names)
+        collimators = {name: self.line.get(name) for name in names}
+        if any(not isinstance(coll, collimator_classes) for coll in collimators.values()):
+            raise ValueError("Need to provide valid collimator names.")
+        if not names:
+            return
+        if reference_optics is None:
+            if positions is None:
+                positions = ('upstream', 'centre', 'downstream')
+            optics = self.get_optics_at(names, positions=positions, twiss=twiss)
+        else:
+            optics = reference_optics
+        if not {'upstream', 'downstream'} <= set(optics.position):
+            raise ValueError("Optics assignment requires upstream and downstream positions.")
+        beta_gamma_rel = None
+        if 'beta_gamma_rel' not in optics.keys():
+            beta_gamma_rel = self.line.particle_ref._xobject.gamma0[0]*self.line.particle_ref._xobject.beta0[0]
+        for name, coll in collimators.items():
+            coll.assign_optics(name=name, nemitt_x=nemitt_x, nemitt_y=nemitt_y,
+                               reference_optics=optics, beta_gamma_rel=beta_gamma_rel)
+
+    def align_to_beam_divergence(self, *, names=None):
+        """Align all crystals, or the specified crystal name(s), to beam divergence."""
+        if names is None:
+            tt = self.line.get_table()
+            names = []
+            for cc in crystal_classes:
+                ttcc = tt.rows.match(element_type=cc.__name__)
+                names += list(ttcc.name)
+        elif not _iterable(names):
+            names = [names]
+        crystals = [self.line.get(nn) for nn in names]
+        if any(not isinstance(el, crystal_classes) for el in crystals):
+            raise ValueError("Need to provide valid crystal names.")
         if len(crystals) == 0:
             warn("No crystals found in line to align to beam divergence.")
         for el in crystals:
             el.align_to_beam_divergence()
+
+
+def _element_names_of_type(line, classes):
+    # Quick accessor to not pass via line.get_table() which is slow
+    # Preserve the existing grouping by element class
+    groups = {cls.__name__: [] for cls in classes}
+    elements = line.element_dict
+
+    for name in line.element_names:
+        el = elements[name]
+        if isinstance(el, xt.Replica):
+            el = el.resolve(line)
+
+        group = groups.get(type(el).__name__)
+        if group is not None:
+            group.append(name)
+
+    return [name for group in groups.values() for name in group]

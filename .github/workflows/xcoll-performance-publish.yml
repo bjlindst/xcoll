@@ -1,0 +1,173 @@
+name: Publish Xcoll benchmark history
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        type: string
+        required: true
+      sha:
+        type: string
+        required: true
+      branch:
+        type: string
+        required: true
+      profile:
+        type: string
+        required: true
+
+jobs:
+  publish:
+    # A reusable workflow must enforce its own guard, not trust the caller.
+    if: github.repository == 'xsuite/xcoll' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: xcoll-history-writer
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Check out trusted publication code
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Download benchmark results
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: downloaded
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.run_id }}
+
+      - name: Prepare immutable history record
+        env:
+          SOURCE_SHA: ${{ inputs.sha }}
+          SOURCE_BRANCH: ${{ inputs.branch }}
+          PROFILE: ${{ inputs.profile }}
+          SOURCE_TRIGGER: ${{ github.event_name }}
+        run: |
+          python -m benchmarks.perf.history \
+            --input downloaded/benchmarks/results \
+            --output "$RUNNER_TEMP/xcoll-packed" \
+            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+            --sha "$SOURCE_SHA" --branch "$SOURCE_BRANCH" \
+            --profile "$PROFILE" --trigger "$SOURCE_TRIGGER" \
+            --physical-host "cern-openstack-xcoll-vm-v1" \
+            --dependencies downloaded/benchmark-dependencies.txt \
+            > "$RUNNER_TEMP/packed-file.txt"
+
+      - name: Append benchmark history and daily physics baseline
+        env:
+          PROFILE: ${{ inputs.profile }}
+          SOURCE_TRIGGER: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          reference_profile="$PROFILE"
+          if [ "$reference_profile" = quick ]; then reference_profile=full; fi
+          base_path="baselines/cern-openstack-xcoll-vm-v1/${reference_profile}.json.gz"
+          previous="$RUNNER_TEMP/previous-physics.json.gz"
+          previous_arg=()
+          has_history=false
+          if git ls-remote --exit-code --heads origin benchmark-results >/dev/null; then
+            git fetch origin benchmark-results
+            has_history=true
+            if git show "FETCH_HEAD:${base_path}" > "$previous" 2>/dev/null; then
+              previous_arg=(--previous "$previous")
+            else
+              rm -f "$previous"
+            fi
+          fi
+          python -m benchmarks.perf.rolling_physics "$(cat "$RUNNER_TEMP/packed-file.txt")" \
+            "${previous_arg[@]}" \
+            --baseline-out "$RUNNER_TEMP/current-physics.json.gz" \
+            --history-out "$RUNNER_TEMP/compact-run.json"
+          if [ "$has_history" = true ]; then
+            git switch -C benchmark-results FETCH_HEAD
+          else
+            git switch --orphan benchmark-results
+          fi
+          mkdir -p runs
+          target="runs/run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
+          test ! -e "$target" || { echo "Refusing to overwrite $target" >&2; exit 1; }
+          cp "$RUNNER_TEMP/compact-run.json" "$target"
+          git add "$target"
+          if [ "$SOURCE_TRIGGER" = schedule ] && [ -f "$RUNNER_TEMP/current-physics.json.gz" ]; then
+            mkdir -p "$(dirname "$base_path")"
+            cp "$RUNNER_TEMP/current-physics.json.gz" "$base_path"
+            git add "$base_path"
+          fi
+          git commit -m "Benchmark run ${GITHUB_RUN_ID} attempt ${GITHUB_RUN_ATTEMPT}"
+          git push origin HEAD:benchmark-results
+
+  deploy:
+    needs: publish
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: xcoll-performance-pages
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      actions: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check out website generator
+        uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Check out permanent benchmark history
+        uses: actions/checkout@v4
+        with:
+          ref: benchmark-results
+          path: benchmark-history
+      - name: Regenerate the static dashboard
+        run: |
+          python -m benchmarks.perf.report benchmark-history/runs \
+            --config benchmarks/metrics.toml --online \
+            --pr-runs benchmark-history/pr-runs -o _site/index.html
+      - uses: actions/configure-pages@v5
+      - name: Upload the Pages site
+        id: pages_artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+          name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
+      # The upload can finish before the artefact is visible to deploy-pages.
+      - name: Wait for Pages artefact metadata
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAGES_ARTIFACT_ID: ${{ steps.pages_artifact.outputs.artifact_id }}
+          PAGES_ARTIFACT_NAME: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          : "${PAGES_ARTIFACT_ID:?Pages upload did not return an artefact ID}"
+          for attempt in {1..12}; do
+            if timeout 10s gh api --method GET \
+                "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+                -f name="$PAGES_ARTIFACT_NAME" \
+                --jq '.artifacts[] | select(.expired == false) | .id' \
+                | grep -Fx "$PAGES_ARTIFACT_ID"; then
+              echo "Pages artefact is visible; allowing time for deployment metadata to propagate."
+              sleep 15
+              exit 0
+            fi
+            echo "Waiting for Pages artefact (attempt $attempt/12)..."
+            sleep 5
+          done
+          echo "::error::Pages artefact metadata did not become available."
+          exit 1
+      - id: deployment
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
