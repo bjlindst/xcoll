@@ -325,6 +325,8 @@ class BaseEngine(xo.HybridClass):
             print(f"Done.", flush=True)
 
     def stop(self, clean=False, **kwargs):
+        if getattr(self, '_interface', None) is None:
+            return  # engine not fully set up yet: nothing to stop
         kwargs = self._stop_engine(**kwargs)
         if clean:
             self.clean(clean_all=True, **kwargs)
@@ -412,7 +414,13 @@ class BaseEngine(xo.HybridClass):
             if not hasattr(coll, attr) or not getattr(coll, attr):
                 missing_attributes = True
 
-        if not coll.active or not coll._tracking or not coll.jaw or missing_attributes:
+        # Elements can define when they need tracking (e.g. generic BDSIM elements have
+        # no jaw); otherwise a fully open element is skipped.
+        if hasattr(coll, '_should_track'):
+            nothing_to_track = not coll._should_track()
+        else:
+            nothing_to_track = not coll.jaw
+        if not coll.active or not coll._tracking or nothing_to_track or missing_attributes:
             return False
 
         npart = particles._num_active_particles

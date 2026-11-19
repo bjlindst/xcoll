@@ -3,17 +3,18 @@
 # Copyright (c) CERN, 2025.                 #
 # ######################################### #
 
-import io
 import numpy as np
 
-from xtrack import Particles
+import xtrack as xt
+from xtrack.particles.particles import LAST_INVALID_STATE
 
 from ...constants import (LOST_ON_MATERIAL, LOST_ON_MATERIAL_SEC,
                           LOST_WITHOUT_SPEC, EXCITED_ION_STATE,
-                          MASSLESS_OR_NEUTRAL, VIRTUAL_ENERGY,
-                          VIRTUAL_ENERGY_SEC, HIT_ON_GEANT4,
                           HIT_ON_GEANT4_SEC, SECONDARY_PARTICLE)
 
+# State that the BDSIM link (TrackXSuite) gives to primaries that did not
+# survive the element. Mapped to the Xcoll loss states in track_core.
+_BDSIM_LOST_STATE = -333
 
 def track_pre(coll, particles):
     import xcoll as xc
@@ -43,233 +44,125 @@ def track_post(coll, particles):
                          f"should not happen.")
 
 
+
+def _print_element(coll, num_part, link_id=None):
+    mat = getattr(coll, 'material', None)
+    if mat is not None:
+        mat = getattr(mat, 'name', None) or getattr(mat, 'geant4_name', None) or mat
+    if hasattr(coll, 'bdsim_type'):        # generic BdsimElement
+        el_type = f"{coll.__class__.__name__} ({coll.bdsim_type})"
+    else:
+        el_type = coll.__class__.__name__
+    jaw = getattr(coll, 'jaw', None)
+    if jaw is None:
+        jaw_str = '-'
+    elif hasattr(jaw, '__iter__'):
+        jaw_str = '[' + ', '.join('None' if jj is None else f"{jj*1e3:.4f}" for jj in jaw) + '] mm'
+    else:
+        jaw_str = f"{jaw*1e3:.4f} mm"
+    print(f"Xcoll:      tracking {num_part:7d} particles through {coll.name} "
+          f"({coll.geant4_id}, link ID {link_id}):  material {mat},  type {el_type},  "
+          f"length {coll.length:.4g} m,  jaw {jaw_str}", flush=True)
+
+
 def track_core(coll, part):
     import xcoll as xc
-    #xc.bdsim.engine._link.clearData() # Clear the old data - bunch particles and hits TODO needed?
 
-    #send_to_bdsim = (part.state == HIT_ON_GEANT4) | (part.state == HIT_ON_GEANT4_SEC)
-    #was_secondary  = part.state == HIT_ON_GEANT4_SEC
-    #npart          = send_to_geant4.sum()
-    #assert npart  <= part._num_active_particles
-    #if npart == 0:
-    #    return
+    if part.lost_particles_are_hidden:
+        raise RuntimeError("BDSIM tracking needs access to the full particle "
+                           "arrays; unhide lost particles first.")
 
-    #num_sent = send_to_bdsim.sum()
-    num_sent = len(part.state)
-    #idx_sent = np.arange(len(part.x))[send_to_bdsim]
-    idx_sent = np.arange(num_sent)
+    # Snapshot before BDSIM touches the arrays
+    state_in = part.state.copy()
+    delta_in = part.delta.copy()
+    sent     = state_in > 0                       # TrackXSuite sends all active particles
+    free_in  = state_in == LAST_INVALID_STATE     # slots available for secondaries
+    was_sec  = np.isin(state_in, [SECONDARY_PARTICLE, HIT_ON_GEANT4_SEC])
 
     if xc.bdsim.engine.reentry_protection_enabled:
-        ### TODO remove this part after geant4 bug fixed
-        #coords = {'x': x, 'xp': xp, 'y': y, 'yp': yp, 'zeta': zeta, 'p': p,
-        #          'q': q, 'weight': weight, 'pdgid': pdgid, 'id': pid}
-        #buf = io.BytesIO() # Use numpy.savez to serialize
-        #np.savez(buf, **coords)
-        #buf.seek(0)
-        #result_blob = xc.geant4.engine._g4link.add_particles_and_collimate_return(
-        #                    buf.getvalue(), coll.geant4_id, num_sent)
-        #result_buf = io.BytesIO(result_blob) # Deserialize
-        #products = np.load(result_buf)
-        print('reenetry protection to be implemented for BDSIM engine')
+        # TODO: implement re-entry protection for the BDSIM engine
+        print('reentry protection to be implemented for BDSIM engine')
+    verbosity = xc.bdsim.engine.verbosity
+    bdsim_id = xc.bdsim.engine._link_ids[coll.geant4_id]
+    if verbosity > 0:
+        _print_element(coll, int(sent.sum()), bdsim_id)
+        # The link prints its own view of the element (same info, from BDSIM/Geant4)
+        xc.bdsim.engine._link.TrackXSuite(bdsim_id, coll.geant4_id, part, verbosity)
     else:
-        bdsim_id = xc.bdsim.engine._element_index[coll.geant4_id]
-        xc.bdsim.engine._link.TrackXSuite(bdsim_id, coll.geant4_id, part, 0)
+        xc.bdsim.engine._link.TrackXSuite(bdsim_id, coll.geant4_id, part)
 
-    part.beta0 = np.ones(len(part.beta0)) * part.beta0[0]
-    part.update_delta(part.delta)
+    # ---- Primaries --------------------------------------------------------
+    lost = sent & (part.state == _BDSIM_LOST_STATE)
+    part.state[lost & ~was_sec] = LOST_ON_MATERIAL
+    part.state[lost &  was_sec] = LOST_ON_MATERIAL_SEC
 
-    return
+    survived = sent & (part.state == 1)
+    # BDSIM returns surviving primaries with state 1: restore the secondary flag
+    part.state[survived & was_sec] = SECONDARY_PARTICLE
+    if coll.mark_scattered_particles:
+        # delta is recomputed from the BDSIM momentum, so allow for round-off
+        scattered = survived & ~np.isclose(part.delta, delta_in, rtol=0, atol=1e-12)
+        part.state[scattered] = SECONDARY_PARTICLE
 
-    # Kill particles that died just now
-    returned_dead = products['state'] == LOST_WITHOUT_SPEC # TODO add [:num_sent]
-    idx_dead = idx_sent[returned_dead]
-    part.state[idx_dead] = -LOST_ON_MATERIAL
-    part.state[(part.state == -LOST_ON_MATERIAL) & was_secondary] = -LOST_ON_MATERIAL_SEC
+    # ---- Secondaries ------------------------------------------------------
+    # TrackXSuite only fills the physics coordinates of new particles; all other
+    # per-particle fields in those slots are still LAST_INVALID_STATE.
+    idx_new = np.flatnonzero(free_in & (part.state != LAST_INVALID_STATE))
+    if len(idx_new) > 0:
+        # Map parent_particle_id -> slot index of the parent (among the sent particles)
+        idx_sent = np.flatnonzero(sent)
+        order    = np.argsort(part.particle_id[idx_sent])
+        ids_sorted = part.particle_id[idx_sent][order]
+        parents  = part.parent_particle_id[idx_new]
+        pos      = np.searchsorted(ids_sorted, parents)
+        pos[pos >= len(ids_sorted)] = 0
+        if not np.all(ids_sorted[pos] == parents):
+            missing = np.unique(parents[ids_sorted[pos] != parents])
+            raise RuntimeError(f"BDSIM returned secondaries with unknown parent IDs: {missing}")
+        idx_parents = idx_sent[order][pos]
 
-    # Update particles that are still alive
-    returned_alive = products['state'] > 0 # TODO add [:num_sent] 
-    idx_alive = idx_sent[returned_alive]    # BDSIM keeps particle order
-    idx_returned_alive = np.nonzero(returned_alive)[0]
-    idx_alive_prim = idx_alive[part.state[idx_alive] == HIT_ON_GEANT4]
-    idx_alive_sec  = idx_alive[part.state[idx_alive] == HIT_ON_GEANT4_SEC]
+        # Copy the reference and bookkeeping fields from the parent. Write to the
+        # underlying arrays, as p0c/gamma0/beta0 are linked variables.
+        part._p0c[idx_new]    = part._p0c[idx_parents]
+        part._gamma0[idx_new] = part._gamma0[idx_parents]
+        part._beta0[idx_new]  = part._beta0[idx_parents]
+        part.weight[idx_new]  = part.weight[idx_parents]
+        part.ax[idx_new]      = part.ax[idx_parents]
+        part.ay[idx_new]      = part.ay[idx_parents]
+        part.spin_x[idx_new]  = 0.
+        part.spin_y[idx_new]  = 0.
+        part.spin_z[idx_new]  = 0.
+        part.anomalous_magnetic_moment[idx_new] = 0.
 
-    # Energy needs special treatment
-    m_in = part.mass[idx_alive]
-    new_p = part.filter(idx_returned_alive)
-    new_energy = np.sqrt(new_p**2 + m_in**2)
-    E_diff = np.zeros(len(part.x))
-    E_diff[idx_alive] = part.energy[idx_alive] - new_energy
-    if np.any(E_diff < -precision):
-        raise ValueError(f"Geant4 returned particle with energy higher than incoming particle!")
-    E_diff[E_diff < precision] = 0. # Lower cut on energy loss
-    part.add_to_energy(-E_diff)
-    part.weight[idx_alive] = products['weight'][idx_returned_alive]
-    coll._acc_ionisation_loss     += np.sum(E_diff[idx_alive_prim]*part.weight[idx_alive_prim])
-    coll._acc_ionisation_loss_sec += np.sum(E_diff[idx_alive_sec]*part.weight[idx_alive_sec])
-    mask_hit = ~np.isclose(E_diff, 0.) # Hit (MCS)
-    # First mark the state of surviving particles as they were before
-    part.state[idx_alive_prim] = 1
-    part.state[idx_alive_sec] = SECONDARY_PARTICLE
-    scattered_ids = part.particle_id[mask_hit]
+        # Fresh, unique particle IDs
+        max_id = part.particle_id[~free_in].max()
+        part.particle_id[idx_new] = np.arange(max_id + 1, max_id + 1 + len(idx_new))
 
-    rpp  = part.rpp[idx_alive]
-    part.x[idx_alive]    = products['x'][idx_returned_alive]
-    part.px[idx_alive]   = products['xp'][idx_returned_alive] / rpp   # Director cosine back to px
-    part.y[idx_alive]    = products['y'][idx_returned_alive]
-    part.py[idx_alive]   = products['yp'][idx_returned_alive] / rpp   # Director cosine back to py
-    part.zeta[idx_alive] = products['zeta'][idx_returned_alive]
-
-    # Add new particles created in Geant4
-    q_new = products['q'][num_sent:]
-    pdg_id = products['pdg_id'][num_sent:]
-    mask_new = xc.geant4.engine._mask_particle_return_types(pdg_id, q_new)
-    idx_new = np.nonzero(mask_new)[0] + num_sent
-    assert np.all(products['state'][idx_new] == 1)
-
-    if np.any(mask_new):
-        # Check that there is enough room in the particles object
-        num_assigned = part._num_lost_particles + part._num_active_particles
-        num_free = part._capacity - num_assigned
-        num_needed = mask_new.sum()
-        if num_free < num_needed:
-            raise RuntimeError(f"Too many particles generated by Geant4 ({num_needed} needed, "
-                             + f"but only {num_free} free in particles object)!")
-
-        # Parent particle IDs
-        parents = products['parent_particle_id'][idx_new]
-        pids = part.particle_id[send_to_geant4]
-        max_id_in = int(pids.max())
-        assert np.all(parents >= 0)        # Sanity check
-        assert parents.max() <= max_id_in  # Sanity check
-
-        # Build dense lookup table: ID -> index in `pids`
-        lookup = np.full(max_id_in + 1, -1, dtype=np.int64)
-        lookup[pids] = np.arange(pids.size, dtype=np.int64)
-        idx_parents_sent = lookup[parents]   # MUCH faster than solution with np.where
-        if np.any(idx_parents_sent < 0):
-            missing = np.unique(parents[idx_parents_sent < 0])
-            raise RuntimeError(f"Parent IDs not found in particle_id: {missing}")
-        idx_parents = idx_sent[idx_parents_sent]
-
-        # Mass
-        m_new = products['m'][idx_new]
-        if np.any(m_new < -precision):
-            raise ValueError(f"Geant4 returned particle with negative mass!")
-        massless = np.abs(m_new) < 1.e-12
-
-        # Charge
-        q_new = products['q'][idx_new]
-        neutral = np.abs(q_new) < 1.e-12
-        massless_or_neutral = massless | neutral
-
-        # Energy
-        p_new = products['p'][idx_new]
-        E_new = np.sqrt(p_new**2 + m_new**2)
-        m_new[massless_or_neutral] = E_new[massless_or_neutral]/np.sqrt(2)
-        q_new[massless_or_neutral] = q0
-        delta = np.sqrt(E_new/m_new*E_new/m_new - 1)/beta0/gamma0 - 1
-
+        # States
         new_state = np.ones(len(idx_new), dtype=np.int64)
         if coll.mark_scattered_particles:
             new_state[:] = SECONDARY_PARTICLE
         else:
-            sec_states = np.array([-LOST_ON_MATERIAL_SEC, -VIRTUAL_ENERGY_SEC,
-                                   SECONDARY_PARTICLE])
-            parent_states = part.state[idx_parents]
-            new_state[np.isin(parent_states, sec_states)] = SECONDARY_PARTICLE
+            new_state[was_sec[idx_parents]] = SECONDARY_PARTICLE
+        # Excited ion states are not supported (and would fail when resent to BDSIM)
+        pdg_new = part.pdg_id[idx_new]
+        new_state[(pdg_new > 999999999) & ((pdg_new % 10) != 0)] = EXCITED_ION_STATE
+        part.state[idx_new] = new_state
 
-        new_part = Particles(_context=part._buffer.context,
-                p0c = part.p0c[0],
-                mass0 = part.mass0,
-                q0 = part.q0,
-                s = s_in + coll.length,
-                x = products['x'][idx_new],
-                px = products['xp'][idx_new] * (1 + delta), # Director cosine back to px
-                y = products['y'][idx_new],
-                py = products['yp'][idx_new] * (1 + delta), # Director cosine back to py
-                zeta = products['zeta'][idx_new],
-                delta = delta,
-                mass_ratio = m_new/m0,
-                charge_ratio = q_new/q0,
-                at_element = ele_in,
-                at_turn = turn_in,
-                state = new_state,
-                parent_particle_id = products['parent_particle_id'][idx_new],
-                pdg_id = products['pdg_id'][idx_new],
-                weight = products['weight'][idx_new]
-        )
+        # Independent random number streams for the new particles
+        if part._has_valid_rng_state():
+            tmp = xt.Particles(_context=part._buffer.context, x=np.zeros(len(idx_new)))
+            tmp._init_random_number_generator(
+                seeds=np.random.randint(1, 2**31 - 1, size=len(idx_new)))
+            for nn in ['_rng_s1', '_rng_s2', '_rng_s3', '_rng_s4']:
+                getattr(part, nn)[idx_new] = getattr(tmp, nn)
 
-        # Correct the deposited energy of parent particles: not everything was lost there.
-        E_children = np.bincount(idx_parents, weights=new_part.energy, minlength=part._capacity)
-        if np.any(E_children < -precision):
-            raise ValueError(f"Geant4 returned particles with summed energy higher than parent particle!")
-        # If the parent survived, this should not be done but the energy should be subtracted
-        # from the accumulated ionisation loss (as it is accounted for by the child)
-        mask_parent_survived_prim = (part.state==1) & (E_children > 0)
-        mask_parent_survived_sec = (part.state==SECONDARY_PARTICLE) & (E_children > 0)
-        mask_parent_survived = mask_parent_survived_prim | mask_parent_survived_sec
-        if np.any(mask_parent_survived):
-            if np.any(E_diff[mask_parent_survived] - E_children[mask_parent_survived] < -precision):
-                raise ValueError(f"Geant4 returned children with a surviving parent, however, there "
-                               + f"was a larger energy loss than the children energy!")
-            coll._acc_ionisation_loss -= np.sum(E_children[mask_parent_survived_prim]
-                                                * part.weight[mask_parent_survived_prim])
-            coll._acc_ionisation_loss_sec -= np.sum(E_children[mask_parent_survived_sec]
-                                                    * part.weight[mask_parent_survived_sec])
-            E_children[mask_parent_survived] = 0.
-        # If the deposited energy is lower than the rest mass, it cannot be represented by the original
-        # particle. We make a virtual particle with fake mass (E=2m) to avoid negative square roots.
-        mask_virtual = (part.energy - E_children < part.mass) & (E_children > 0)
-        if np.any(mask_virtual):
-            # import ipdb; ipdb.set_trace()
-            virtual_mass = (part.energy - E_children)[mask_virtual] / np.sqrt(2)
-            new_ptau = part.ptau.copy()
-            old_mass = part.mass[mask_virtual]
-            old_ptau = new_ptau[mask_virtual]
-            part.chi[mask_virtual] = m0 / virtual_mass * part.charge_ratio[mask_virtual]
-            new_ptau[mask_virtual] = (1/beta0 + old_ptau)*old_mass/virtual_mass - 1/beta0
-            part.update_ptau(new_ptau)
-            part.state[mask_virtual & (part.state==1)] = -VIRTUAL_ENERGY
-            part.state[mask_virtual & (part.state==-LOST_ON_MATERIAL)] = -VIRTUAL_ENERGY
-            part.state[mask_virtual & (part.state==-LOST_ON_MATERIAL_SEC)] = -VIRTUAL_ENERGY_SEC
-            part.state[mask_virtual & (part.state==SECONDARY_PARTICLE)] = -VIRTUAL_ENERGY_SEC
-        # Now update the parent energies
-        part.add_to_energy(-E_children)
+    if verbosity > 1:
+        print(f"    survived: {int(survived.sum())},  lost: {int(lost.sum())},  "
+              f"secondaries: {len(idx_new)}", flush=True)
 
-        # Add new particles
-        new_part._init_random_number_generator()
-        # TODO: we kill massless or neutral particles as Xsuite is not ready to handle them.
-        new_part.state[massless_or_neutral] = -MASSLESS_OR_NEUTRAL
+    # Update the derived energy variables (pzeta, rpp, rvv) of all active
+    # particles, from the delta written by BDSIM
+    part.update_delta(part.delta.copy())
 
-        # Set the state of excited ions - not supported (will fail in BDSIM when resent)
-        # TODO: excited ion states are not supported but created by BDSIM
-        mask = (new_part.pdg_id > 999999999) & ((new_part.pdg_id % 10) != 0)
-        new_part.state[mask] = -EXCITED_ION_STATE
-
-        part.add_particles(new_part)
-
-    # Kill all flagged particles
-    part.state[part.state==-LOST_ON_MATERIAL] = LOST_ON_MATERIAL
-    part.state[part.state==-LOST_ON_MATERIAL_SEC] = LOST_ON_MATERIAL_SEC
-    part.state[part.state==-VIRTUAL_ENERGY] = VIRTUAL_ENERGY
-    part.state[part.state==-VIRTUAL_ENERGY_SEC] = VIRTUAL_ENERGY_SEC
-    part.state[part.state==-EXCITED_ION_STATE] = EXCITED_ION_STATE
-    # TODO: we instantly kill massless or neutral particles as Xsuite is not ready to handle them.
-    part.state[part.state==-MASSLESS_OR_NEUTRAL] = MASSLESS_OR_NEUTRAL
-
-    # Finally, mark scattered particles that survived, if requested.
-    # This can only be done now to avoid issues with the energy updating
-    # of virtual particles.
-    if coll.mark_scattered_particles and len(scattered_ids) > 0:
-        idx_sort = np.argsort(part.particle_id)
-        pid_sorted = part.particle_id[idx_sort]
-        pos = np.searchsorted(pid_sorted, scattered_ids)
-        idx_scattered = idx_sort[pos]
-        assert np.all(part.particle_id[idx_scattered] == scattered_ids)
-        part.state[idx_scattered] = SECONDARY_PARTICLE
-
-    # Reshuffle
     part.reorganize()
-
-    # Give all particles the same s position to avoid numerical differences
-    part.s[part.state > 0] = s_in + coll.length

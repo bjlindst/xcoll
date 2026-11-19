@@ -164,3 +164,4 @@ __pycache__/
 *.egg
 
 *config/
+*.swp

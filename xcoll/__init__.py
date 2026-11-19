@@ -9,7 +9,7 @@ from .beam_elements import (BlackAbsorber, BlackCrystal, TransparentCollimator, 
                             EverestBlock, EverestCollimator, EverestCrystal, Geant4Collimator,
                             Geant4CollimatorTip, Geant4Crystal, FlukaCollimator, FlukaCrystal,
                             BlowUp, EmittanceMonitor, collimator_classes, crystal_classes,
-                            element_classes, BdsimElement)
+                            element_classes, BdsimElement, BdsimCollimator, BdsimCrystal)
 from .materials import Material, RefMaterial
 from .scattering_routines.fluka import FlukaPrototype, FlukaAssembly, create_generic_assembly
 from .scattering_routines.geant4 import Geant4Engine

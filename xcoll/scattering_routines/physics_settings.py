@@ -8,7 +8,7 @@ from contextlib import contextmanager
 
 import xtrack as xt
 import xtrack.particles.pdg as pdg
-
+import numpy as np
 
 class PhysicsSettingsHelper:
     """Helper class to manage physics settings for scattering routines.
@@ -260,7 +260,7 @@ class PhysicsSettingsHelper:
     def return_neutral(self, val):
         if val is None:
             val = False
-        if not isinstance(val, bool):
+        if not isinstance(val, (bool, np.bool_)):
             self._engine.stop()
             raise ValueError("`return_neutral` has to be a boolean!")
         self._return_neutral = val
@@ -283,7 +283,7 @@ class PhysicsSettingsHelper:
 
     @return_leptons.setter
     def return_leptons(self, val):
-        if not isinstance(val, bool) and val is not None:
+        if not isinstance(val, (bool, np.bool_)) and val is not None:
             self._engine.stop()
             raise ValueError("`return_leptons` has to be a boolean!")
         for attr in self._return_flags['leptons']:
@@ -301,7 +301,7 @@ class PhysicsSettingsHelper:
 
     @return_mesons.setter
     def return_mesons(self, val):
-        if not isinstance(val, bool) and val is not None:
+        if not isinstance(val, (bool, np.bool_)) and val is not None:
             self._engine.stop()
             raise ValueError("`return_mesons` has to be a boolean!")
         for attr in self._return_flags['mesons']:
@@ -319,7 +319,7 @@ class PhysicsSettingsHelper:
 
     @return_baryons.setter
     def return_baryons(self, val):
-        if not isinstance(val, bool) and val is not None:
+        if not isinstance(val, (bool, np.bool_)) and val is not None:
             self._engine.stop()
             raise ValueError("`return_baryons` has to be a boolean!")
         for attr in self._return_flags['baryons']:
@@ -341,7 +341,7 @@ class PhysicsSettingsHelper:
             val = self.return_neutral
         else:
             self._return_photons_use_default = False
-        if not isinstance(val, bool):
+        if not isinstance(val, (bool, np.bool_)):
             self._engine.stop()
             raise ValueError("`return_photons` has to be a boolean!")
         self._return_photons = val
@@ -357,9 +357,9 @@ class PhysicsSettingsHelper:
             val = self.ref_is_lepton
         else:
             self._return_electrons_use_default = False
-        if not isinstance(val, bool):
+        if not isinstance(val, (bool, np.bool_)):
             self._engine.stop()
-            raise ValueError("`return_electrons` has to be a boolean!")
+            raise ValueError(f"`return_electrons` has to be a boolean! Got {val!r}")
         self._return_electrons = val
 
     @property
@@ -373,7 +373,7 @@ class PhysicsSettingsHelper:
             val = self.ref_is_lepton
         else:
             self._return_muons_use_default = False
-        if not isinstance(val, bool):
+        if not isinstance(val, (bool, np.bool_)):
             self._engine.stop()
             raise ValueError("`return_muons` has to be a boolean!")
         self._return_muons = val
@@ -389,7 +389,7 @@ class PhysicsSettingsHelper:
             val = self.ref_is_lepton
         else:
             self._return_tauons_use_default = False
-        if not isinstance(val, bool):
+        if not isinstance(val, (bool, np.bool_)):
             self._engine.stop()
             raise ValueError("`return_tauons` has to be a boolean!")
         self._return_tauons = val
@@ -405,7 +405,7 @@ class PhysicsSettingsHelper:
             val = self.ref_is_lepton and self.return_neutral
         else:
             self._return_neutrinos_use_default = False
-        if not isinstance(val, bool):
+        if not isinstance(val, (bool, np.bool_)):
             self._engine.stop()
             raise ValueError("`return_neutrinos` has to be a boolean!")
         self._return_neutrinos = val
@@ -421,7 +421,7 @@ class PhysicsSettingsHelper:
             val = self.ref_is_proton or self.ref_is_ion
         else:
             self._return_protons_use_default = False
-        if not isinstance(val, bool):
+        if not isinstance(val, (bool, np.bool_)):
             self._engine.stop()
             raise ValueError("`return_protons` has to be a boolean!")
         self._return_protons = val
@@ -437,7 +437,7 @@ class PhysicsSettingsHelper:
             val = (self.ref_is_proton or self.ref_is_ion) and self.return_neutral
         else:
             self._return_neutrons_use_default = False
-        if not isinstance(val, bool):
+        if not isinstance(val, (bool, np.bool_)):
             self._engine.stop()
             raise ValueError("`return_neutrons` has to be a boolean!")
         self._return_neutrons = val
@@ -450,7 +450,7 @@ class PhysicsSettingsHelper:
     def return_other_baryons(self, val):
         if val is None:
             val = False
-        if not isinstance(val, bool):
+        if not isinstance(val, (bool, np.bool_)):
             self._engine.stop()
             raise ValueError("`return_other_baryons` has to be a boolean!")
         self._return_other_baryons = val
@@ -463,7 +463,7 @@ class PhysicsSettingsHelper:
     def return_pions(self, val):
         if val is None:
             val = False
-        if not isinstance(val, bool):
+        if not isinstance(val, (bool, np.bool_)):
             self._engine.stop()
             raise ValueError("`return_pions` has to be a boolean!")
         self._return_pions = val
@@ -476,7 +476,7 @@ class PhysicsSettingsHelper:
     def return_kaons(self, val):
         if val is None:
             val = False
-        if not isinstance(val, bool):
+        if not isinstance(val, (bool, np.bool_)):
             self._engine.stop()
             raise ValueError("`return_kaons` has to be a boolean!")
         self._return_kaons = val
@@ -489,7 +489,7 @@ class PhysicsSettingsHelper:
     def return_other_mesons(self, val):
         if val is None:
             val = False
-        if not isinstance(val, bool):
+        if not isinstance(val, (bool, np.bool_)):
             self._engine.stop()
             raise ValueError("`return_other_mesons` has to be a boolean!")
         self._return_other_mesons = val
@@ -505,7 +505,7 @@ class PhysicsSettingsHelper:
             val = self.ref_is_ion
         else:
             self._return_ions_use_default = False
-        if not isinstance(val, bool):
+        if not isinstance(val, (bool, np.bool_)):
             self._engine.stop()
             raise ValueError("`return_ions` has to be a boolean!")
         self._return_ions = val
@@ -607,7 +607,7 @@ class PhysicsSettingsHelper:
             val = True if self.return_all else val
         else:
             self._include_showers_use_default = False
-        if not isinstance(val, bool):
+        if not isinstance(val, (bool, np.bool_)):
             self._engine.stop()
             raise ValueError("`include_showers` has to be a boolean!")
         self._include_showers = val

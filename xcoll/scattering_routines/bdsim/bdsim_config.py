@@ -35,19 +35,50 @@ def create_bdsim_config_file(element_dict, particle_ref, physics_list=None, extr
         if not np.isclose(Z, q0):
             if verbose:
                 print("Warning: particle_ref is a partially stripped ion.")
-        particle = f'"ion {A} {Z} {q0}"'
+        particle = f'"ion {A} {Z} {int(round(float(q0)))}"'
     else:
         particle = f'"{pdg_id}"'   # Need quoted strings
     gmad = [f"beam, particle={particle}, momentum={momentum}*GeV;"]
+    from ...beam_elements import BdsimCrystal
+    # Only crystals that are actually used (e.g. inactive crystals from a
+    # collimator database have no jaw and are just drifted)
+    has_crystals = any(isinstance(el, BdsimCrystal) and el._should_track()
+                       for el in element_dict.values())
+    if physics_list is None and has_crystals:
+        # Crystals (G4ChannelingFastSimModel) need channeling physics with fast
+        # simulation. The physics list is global, so it is used in all elements.
+        # We use the 'regular' variant (FTFP_BERT with its standard EM physics):
+        # 'completechannellingfastsim' replaces the EM physics everywhere by an
+        # option-4 variant, which made tracking through a 1 m tungsten
+        # collimator at 6.8 TeV ~200x slower (3 s instead of 14 ms per proton).
+        physics_list = "completechannellingfastsimregular"
+        if is_ion(pdg_id):
+            # Add electromagnetic dissociation, as in the ion physics list below
+            physics_list += "emd"
+        if verbose:
+            print(f"Crystals present: using physics list '{physics_list}'.")
+    elif has_crystals and 'fastsim' not in physics_list.lower():
+        print(f"Warning: crystals present, but physics list '{physics_list}' does "
+              + "not contain 'fastsim': channelling will not be simulated!")
     if physics_list is None:
         if is_ion(pdg_id):
-            physics_list = "em ftfp_bert hadronic_elastic decay neutron_tracking_cut em_extra ion stopping ion_em_dissociation"
-            # physics_list = "em decay hadronic_elastic ftfp_bert stopping neutron_tracking_cut ion ion_em_dissociation"
+            # physics_list = "em ftfp_bert hadronic_elastic decay neutron_tracking_cut em_extra ion stopping ion_em_dissociation"                  
+            physics_list = "em decay hadronic_elastic ftfp_bert stopping neutron_tracking_cut ion ion_em_dissociation"
         else:
             # This is the same as g4FTFP_BERT (verified with option, physicsVerbose=1;)
             # physics_list = "em ftfp_bert hadronic_elastic decay neutron_tracking_cut em_extra ion"
             physics_list = 'g4FTFP_BERT'
     gmad.append(f'option, physicsList="{physics_list}";')
+    # The BDSIM link stops particles at the end of each element with terminator
+    # boxes, which rely on BDSIM's cuts-and-limits physics process. The complete
+    # physics lists (e.g. the channeling ones) only include that process when
+    # minimumKineticEnergy > 0; without it, particles leak into the next link
+    # elements. The link applies its own (much higher) energy cut on new tracks
+    # (relative_energy_cut), so a negligible value is enough here.
+    all_opts = extra_opts if hasattr(extra_opts, '__iter__') and not isinstance(extra_opts, str) \
+               else [extra_opts]
+    if not any('minimumkineticenergy' in str(oo).lower() for oo in all_opts):
+        gmad.append('option, minimumKineticEnergy=1*keV;')
     # gmad.append(f'option, seed={seed};')
     if _all_black:
         gmad.append('option, collimatorsAreInfiniteAbsorbers=1;')
@@ -73,9 +104,13 @@ def create_bdsim_config_file(element_dict, particle_ref, physics_list=None, extr
 
 
 def generate_material_definitions(element_dict, verbose=True):
-    from ...beam_elements import Geant4CollimatorTip
+    from ...beam_elements import Geant4CollimatorTip, BdsimElement
     code = []
     for name, el in element_dict.items():
+        if isinstance(el, BdsimElement) and el.material is None:
+            # Generic element without xcoll material (a BDSIM material, if any,
+            # is given directly in bdsim_params)
+            continue
         all_mat = [el.material]
         if isinstance(el, Geant4CollimatorTip):
             all_mat.append(el.tip_material)
@@ -112,22 +147,11 @@ def get_collimators_from_input_file(input_file):
 
 
 def _generate_xcoll_header(element_dict):
-    from ...beam_elements import Geant4CollimatorTip
     header = ["!  DO NOT CHANGE THIS HEADER", _header_start, "!  {"]
     for kk, el in element_dict.items():
-        vv = {
-            "geant4_id": np.array(el.geant4_id).tolist(),
-            "length": np.array(el.length).tolist(),
-            "material": np.array(el.material.geant4_name).tolist(),
-            "angle": np.array(el.angle).tolist(),
-            "jaw": [np.array(el.jaw_L).tolist(), np.array(el.jaw_R).tolist()],
-            "tilt": np.array(el.tilt).tolist(),
-        }
-        if isinstance(el, Geant4CollimatorTip):
-            vv["tip_material"] = np.array(el.tip_material.geant4_name).tolist()
-            vv["tip_thickness"]   = np.array(el.tip_thickness).tolist()
-        header.append(f'!  "{kk}": ' + json.dumps(vv) + ',')
-    header[-1] = header[-1][:-1]  # remove last comma
+        header.append(f'!  "{kk}": ' + json.dumps(el._bdsim_header()) + ',')
+    if len(header) > 3:
+        header[-1] = header[-1][:-1]  # remove last comma
     header.append("!  }")
     header.append(_header_stop)
     header.append('')
