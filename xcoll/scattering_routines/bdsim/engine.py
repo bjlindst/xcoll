@@ -18,14 +18,28 @@ from ...general import _pkg_root
 
 class BdsimEngine(BaseEngine):
 
-    _xofields = BaseEngine._xofields | {
-        '_relative_energy_cut':        xo.Float64
-        # 'random_freeze_state':         xo.Int64,  # to be implemented; number of randoms already sampled, such that this can be taken up again later
-    }
+    _xofields = BaseEngine._xofields #| {
+    #     'random_freeze_state':         xo.Int64,  # to be implemented; number of randoms already sampled, such that this can be taken up again later
+    # }
 
     _int32 = True
     _uses_input_file = True
     _uses_run_folder = True
+    # These cannot (yet) be set on the BDSIM interface. The relative_energy_cut
+    # is supported, and is taken from the (common) physics settings.
+    _physics_settings_veto_list = [
+        'hadron_lower_momentum_cut',
+        'photon_lower_momentum_cut',
+        'electron_lower_momentum_cut',
+        'include_showers',
+        'include_single_coulomb',
+        'include_multiple_coulomb',
+        'include_elastic',
+        'include_inelastic',
+        'include_ionisation_fluctuations',
+        'include_pair_production',
+        'include_bremsstrahlung'
+    ]
 
     _depends_on = [BaseEngine]
 
@@ -43,28 +57,13 @@ class BdsimEngine(BaseEngine):
         super().__init__(**kwargs)
         self._already_started = False
         # Set default values for new properties
-        self.relative_energy_cut = None
         self.reentry_protection_enabled = None
         self.verbosity = None
-        self._physics_settings._use_cuts = False
 
 
     # ======================
     # === New Properties ===
     # ======================
-
-    @property
-    def relative_energy_cut(self):
-        return self._relative_energy_cut
-
-    @relative_energy_cut.setter
-    def relative_energy_cut(self, val):
-        if val is None:
-            val = 0.1
-        if not isinstance(val, Number) or val <= 0:
-            self.stop()
-            raise ValueError("`relative_energy_cut` has to be a strictly postive number!")
-        self._relative_energy_cut = val
 
     @property
     def verbosity(self):
@@ -126,11 +125,15 @@ class BdsimEngine(BaseEngine):
     # =================================
 
     def _set_engine_properties(self, **kwargs):
+        # relative_energy_cut is a physics setting, set by the base class
         kwargs = super()._set_engine_properties(**kwargs)
-        self._set_property('relative_energy_cut', kwargs)
         self._set_property('reentry_protection_enabled', kwargs)
         self._set_property('verbosity', kwargs)
         return kwargs
+
+    def _reset_engine_settings(self):
+        self.reentry_protection_enabled = None
+        self.verbosity = None
 
     def _pre_input(self, **kwargs):
         coll_id = 1
@@ -172,7 +175,7 @@ class BdsimEngine(BaseEngine):
                                 self.input_file.as_posix(),
                                 referenceParticlePDG=int(self.particle_ref.pdg_id[0]),
                                 referenceKineticEnergy=Ekin,
-                                relativeEnergyCut=self.relative_energy_cut,
+                                relativeEnergyCut=self._physics_settings.relative_energy_cut,
                                 referenceIonCharge=ion_charge,
                                 batchMode=True)
         except (ModuleNotFoundError, ImportError) as error:
