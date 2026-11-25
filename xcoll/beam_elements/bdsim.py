@@ -540,7 +540,8 @@ class BdsimCrystal(_BdsimMixin, BaseCrystal):
                                _DEFAULT_HORIZONTAL_WIDTH)
 
         g4el = self._new_bdsim_element('usercomponent')
-        g4el.userTypeName = 'crystaldeflector'
+        # set_value: the element attributes are read-only in the python bindings of BDSIM >= 1.8
+        g4el.set_value('userTypeName', 'crystaldeflector')
         g4el.set_value('xsize',             width)
         g4el.set_value('ysize',             height)
         g4el.set_value('materialThickness', box_length)   # avoid touching the container
@@ -559,10 +560,10 @@ class BdsimCrystal(_BdsimMixin, BaseCrystal):
         planes = _LATTICE_TO_PLANES.get(self.lattice, self.lattice)
         bending_angle = abs(float(self.bending_angle))   # direction is set by `rotation`
         region = f'crystal_{str(self.geant4_id).strip()}'  # one region per crystal
-        g4el.userParameters = (f"crystalRegion:{region} "
-                             + f"crystalBendingAngle:{bending_angle!r} "
-                             + f"crystalLattice:{planes} "
-                             + f"radiationModel:{'true' if self.radiation_model else 'false'}")
+        g4el.set_value('userParameters', f"crystalRegion:{region} "
+                                         + f"crystalBendingAngle:{bending_angle!r} "
+                                         + f"crystalLattice:{planes} "
+                                         + f"radiationModel:{'true' if self.radiation_model else 'false'}")
         return g4el
 
     def _bdsim_header(self):
