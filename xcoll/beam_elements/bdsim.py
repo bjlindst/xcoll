@@ -34,7 +34,8 @@ class _BdsimMixin:
     A concrete element class combines this mixin with an xcoll base class
     (BaseBlock, BaseCollimator, BaseCrystal) and implements:
 
-    - `_to_bdsim_element()`: build the `bdsim.Element` that is installed in BDSIM
+    - `_to_bdsim_element()`: describe the `bdsim.Element` that is installed in BDSIM,
+      as an `ElementSpec` (built with `_new_bdsim_element`, filled with `set_value`)
     - `_should_track()` (optional): whether particles need to be sent to BDSIM,
       or whether the element can just be drifted (e.g. a fully open collimator)
     - `_bdsim_header()` (optional): parameters stored in the BDSIM input file
@@ -107,7 +108,7 @@ class _BdsimMixin:
         return True
 
     def _to_bdsim_element(self):
-        """Return the `bdsim.Element` describing this element in BDSIM."""
+        """Return the `ElementSpec` describing this element in BDSIM."""
         raise NotImplementedError(f"{self.__class__.__name__} does not "
                                   "implement `_to_bdsim_element`!")
 
@@ -121,13 +122,13 @@ class _BdsimMixin:
         return hdr
 
     def _new_bdsim_element(self, element_type):
-        """Helper: a `bdsim.Element` with the common fields already set."""
-        import bdsim
-        if isinstance(element_type, str):
-            element_type = getattr(bdsim.elementtype.ElementType, element_type.upper())
-        g4el = bdsim.Element()
-        g4el.type = element_type
-        g4el.name = f'{self.geant4_id}'
+        """Helper: an `ElementSpec` with the common fields already set.
+
+        This is plain data, such that it can be sent to the BDSIM process when
+        re-entry protection is enabled; `ElementSpec.build()` gives the `bdsim.Element`.
+        """
+        from ..scattering_routines.bdsim.engine_server import ElementSpec
+        g4el = ElementSpec(element_type, f'{self.geant4_id}')
         g4el.set_value('l', float(self.length))
         if self._has_material:
             if self.material is None:
@@ -296,10 +297,8 @@ class BdsimElement(_BdsimMixin, BaseBlock):
     def _new_bdsim_element(self, element_type):
         if self.material is None:
             # Material (if any) comes from bdsim_params
-            import bdsim
-            g4el = bdsim.Element()
-            g4el.type = getattr(bdsim.elementtype.ElementType, element_type.upper())
-            g4el.name = f'{self.geant4_id}'
+            from ..scattering_routines.bdsim.engine_server import ElementSpec
+            g4el = ElementSpec(element_type, f'{self.geant4_id}')
             g4el.set_value('l', float(self.length))
             return g4el
         return super()._new_bdsim_element(element_type)

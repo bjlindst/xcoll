@@ -8,6 +8,7 @@ import numpy as np
 import xtrack as xt
 from xtrack.particles.particles import LAST_INVALID_STATE
 
+from .engine_server import pack_arrays, unpack_arrays, PARTICLE_FIELDS_IN, PARTICLE_FIELDS_INOUT
 from ...constants import (LOST_ON_MATERIAL, LOST_ON_MATERIAL_SEC,
                           LOST_WITHOUT_SPEC, EXCITED_ION_STATE,
                           HIT_ON_GEANT4_SEC, SECONDARY_PARTICLE)
@@ -79,17 +80,20 @@ def track_core(coll, part):
     free_in  = state_in == LAST_INVALID_STATE     # slots available for secondaries
     was_sec  = np.isin(state_in, [SECONDARY_PARTICLE, HIT_ON_GEANT4_SEC])
 
-    if xc.bdsim.engine.reentry_protection_enabled:
-        # TODO: implement re-entry protection for the BDSIM engine
-        print('reentry protection to be implemented for BDSIM engine')
-    verbosity = xc.bdsim.engine.verbosity
-    bdsim_id = xc.bdsim.engine._link_ids[coll.geant4_id]
+    engine    = xc.bdsim.engine
+    verbosity = engine.verbosity
+    bdsim_id  = engine._link_ids[coll.geant4_id]
     if verbosity > 0:
         _print_element(coll, int(sent.sum()), bdsim_id)
-        # The link prints its own view of the element (same info, from BDSIM/Geant4)
-        xc.bdsim.engine._link.TrackXSuite(bdsim_id, coll.geant4_id, part, verbosity)
+    if engine.reentry_protection_enabled:
+        # BDSIM runs in another process: send the arrays, and copy the result back
+        blob = pack_arrays(part, PARTICLE_FIELDS_IN)
+        result = unpack_arrays(engine._link.track(bdsim_id, coll.geant4_id, blob, verbosity))
+        for ff in PARTICLE_FIELDS_INOUT:
+            getattr(part, ff)[:] = result[ff]
     else:
-        xc.bdsim.engine._link.TrackXSuite(bdsim_id, coll.geant4_id, part)
+        # With verbosity > 0, the link prints its own view of the element (from BDSIM/Geant4)
+        engine._link.link.TrackXSuite(bdsim_id, coll.geant4_id, part, verbosity)
 
     # ---- Primaries --------------------------------------------------------
     lost = sent & (part.state == _BDSIM_LOST_STATE)

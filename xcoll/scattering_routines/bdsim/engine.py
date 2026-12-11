@@ -150,17 +150,9 @@ class BdsimEngine(BaseEngine):
         return input_file, kwargs
 
     def _start_engine(self, **kwargs):
-        from ...beam_elements import BaseCrystal, Geant4CollimatorTip
-        import bdsim
-
         # --- create the BDSIM link interface ---
         # Reference kinetic energy, in CLHEP internal units (MeV): eV -> MeV
         Ekin = (self.particle_ref.energy0[0] - self.particle_ref.mass0) * 1.e-6
-
-        if self._already_started:
-            # GetInstance is a singleton; Geant4 can't re-initialize in one process
-            self.stop(clean=True)
-            raise RuntimeError("Cannot restart BDSIM engine in the same Python process.")
 
         # Charge of the reference particle. For ions this must be given explicitly:
         # the link default (1) would build e.g. a fully stripped ion as a 1+ ion
@@ -170,32 +162,65 @@ class BdsimEngine(BaseEngine):
             ion_charge = int(round(float(self.particle_ref.q0)))
         else:
             ion_charge = 1   # not used for non-ions
-        try:
-            self._link = bdsim.BDSLinkTrackerInterface.GetInstance(
-                                self.input_file.as_posix(),
-                                referenceParticlePDG=int(self.particle_ref.pdg_id[0]),
-                                referenceKineticEnergy=Ekin,
-                                relativeEnergyCut=self._physics_settings.relative_energy_cut,
-                                referenceIonCharge=ion_charge,
-                                batchMode=True)
-        except (ModuleNotFoundError, ImportError) as error:
-            self.stop(clean=True)
-            self._warn(error)
-            return
+        link_kwargs = dict(input_file=self.input_file.as_posix(),
+                           reference_pdg=int(self.particle_ref.pdg_id[0]),
+                           reference_ekin=float(Ekin),
+                           relative_energy_cut=float(self._physics_settings.relative_energy_cut),
+                           reference_ion_charge=ion_charge,
+                           seed=int(self.seed),
+                           batch_mode=True)
 
-        self._bdsim = self._link.GetBDSIMLink()
+        if self.reentry_protection_enabled:
+            # BDSIM (Geant4) can only be initialised once per process, so it is run
+            # in a separate process (an rpyc server), one per start of the engine
+            self._start_server(**link_kwargs)
+        else:
+            if self._already_started:
+                # GetInstance is a singleton; Geant4 can't re-initialize in one process
+                self.stop(clean=True)
+                raise RuntimeError("Cannot restart BDSIM engine in non-reentry-safe mode. "
+                                 + "Please exit this Python process. Do pip install rpyc "
+                                 + "to avoid this limitation.")
+            from .engine_server import BDSIMServer
+            self._link = BDSIMServer()   # same interface, but in this process
+            try:
+                self._link.start(**link_kwargs)
+            except (ModuleNotFoundError, ImportError) as error:
+                self.stop(clean=True)
+                self._warn(error)
+                return
         self._link_ids = {}   # {name: BDSIM link integer}, reset every run
 
-        self.reentry_protection_enabled = False # TODO
-        #if self.reentry_protection_enabled:
-        #else:
-
-        # --- PART 2 (CHANGED): install collimators, if any were given ---------------------
+        # Install the elements, if any were given
         if self._element_dict:
             for el in self._element_dict.values():
                 self._install_element(el)
 
         self._already_started = True
+
+    def _start_server(self, **link_kwargs):
+        try:
+            import rpyc
+        except (ModuleNotFoundError, ImportError) as e:
+            self.stop(clean=True)
+            raise ImportError("Failed to import rpyc. Cannot connect to BDSIM.") from e
+        import sys
+        import json
+        self._server, port = launch_rpyc_with_port(log_path=self.cwd / "rpyc.log",
+                                                   cwd=self.cwd.as_posix())
+        self._conn = rpyc.classic.connect('localhost', port=port)
+        self._conn._config['sync_request_timeout'] = 1240 # Set timeout to 1240 seconds
+        # Same module search path as here (finds bdsim, numpy, ...), plus the server module
+        server_path = [(_pkg_root / "scattering_routines" / "bdsim").as_posix(), *sys.path]
+        self._conn.execute('import sys, json')
+        self._conn.execute(f'sys.path[:0] = json.loads({json.dumps(json.dumps(server_path))})')
+        self._conn.execute('import engine_server')
+        self._link = self._conn.namespace['engine_server'].BDSIMServer()
+        try:
+            self._link.start(**link_kwargs)
+        except Exception:
+            self.stop(clean=True)
+            raise
 
     def install(self, element):
         """Install an element into the running BDSIM engine.
@@ -208,17 +233,22 @@ class BdsimEngine(BaseEngine):
             late-installed elements must be known to BDSIM (i.e. Geant4/BDSIM
             predefined, or defined in the input file at start).
             A raw `bdsim.Element` is installed as-is, but cannot be tracked through
-            from a line (wrap it in a `BdsimElement` instead).
+            from a line (wrap it in a `BdsimElement` instead). This is only possible
+            without re-entry protection, as it cannot be passed to the BDSIM process.
         """
-        import bdsim
         if not self.is_running():
             raise RuntimeError("Cannot install: BDSIM engine is not running. "
                                "Call start() first.")
 
         # A ready-made BDSIM Element: the user has set everything themselves,
         # so hand it straight to BDSIM without xcoll's geometry translation.
-        if isinstance(element, bdsim.Element):
-            link_id = self._bdsim.AddLinkElement(element)
+        if type(element).__name__ == 'Element' and type(element).__module__.startswith('bdsim'):
+            if self.reentry_protection_enabled:
+                raise TypeError("A raw `bdsim.Element` cannot be installed with re-entry "
+                              + "protection enabled (BDSIM runs in a separate process). "
+                              + "Use a `BdsimElement` with `bdsim_type` and `bdsim_params` "
+                              + "instead.")
+            link_id = self._link.bdsim.AddLinkElement(element)
             self._link_ids[element.name] = link_id
             return
 
@@ -237,32 +267,39 @@ class BdsimEngine(BaseEngine):
         raise TypeError(f"Cannot install object of type {type(element).__name__}.")
 
     def _install_element(self, el):
-        if self._bdsim is None:
+        if self._link is None:
             raise RuntimeError("Cannot install element: BDSIM engine is not running. Call start() first.")
         if el.geant4_id in self._link_ids:
             self._print(f"Element {el.geant4_id} already installed. Skipping...")
             return
         try:
-            g4el = el._to_bdsim_element()
+            spec = el._to_bdsim_element()
         except Exception:
             self.stop(clean=True)
             raise
         # Note: if BDSIM fails to construct the component, it silently replaces it
         # by a drift (see BDSLinkDetectorConstruction::AddLinkElement). Check the
         # BDSIM output for "Replacing component ... with drift".
-        link_id = self._bdsim.AddLinkElement(g4el)
+        link_id = self._link.add_element(spec.to_json())
         self._link_ids[el.geant4_id] = link_id
 
     def _stop_engine(self, **kwargs):
-        if getattr(self, '_link', None) is not None:
-            del self._link
-            gc.collect()
         self._link = None
         self._link_ids = {}
-        if getattr(self, 'reentry_protection_enabled', False) \
-        and getattr(self, '_server', None): # remove after geant4 bugfix
-            self._server.terminate()        # remove after geant4 bugfix
-            self._server = None             # remove after geant4 bugfix
+        if getattr(self, '_conn', None) is not None:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+            self._conn = None
+        if getattr(self, '_server', None) is not None:
+            self._server.terminate()
+            try:
+                self._server.wait(timeout=10)
+            except Exception:
+                self._server.kill()
+            self._server = None
+        gc.collect()
         return kwargs
 
     def _is_running(self):

@@ -23,7 +23,7 @@ def extract_port(line):
 
 
 # Thread-safe launch of rpyc server on a free port
-def launch_rpyc_with_port(log_path="rpyc.log", timeout=10.0):
+def launch_rpyc_with_port(log_path="rpyc.log", timeout=10.0, cwd=None):
     exe = which("rpyc_classic")
     if not exe:
         raise RuntimeError("rpyc_classic not on PATH; install rpyc in this env")
@@ -39,6 +39,7 @@ def launch_rpyc_with_port(log_path="rpyc.log", timeout=10.0):
         bufsize=1,                # line-buffered wrapper on our side
         close_fds=True,
         env=env,
+        cwd=cwd,
     )
 
     logfile = open(log_path, "a", buffering=1)

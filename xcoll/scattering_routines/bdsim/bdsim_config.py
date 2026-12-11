@@ -79,7 +79,6 @@ def create_bdsim_config_file(element_dict, particle_ref, physics_list=None, extr
                else [extra_opts]
     if not any('minimumkineticenergy' in str(oo).lower() for oo in all_opts):
         gmad.append('option, minimumKineticEnergy=1*keV;')
-    # gmad.append(f'option, seed={seed};')
     if _all_black:
         gmad.append('option, collimatorsAreInfiniteAbsorbers=1;')
     gmad.append('')
